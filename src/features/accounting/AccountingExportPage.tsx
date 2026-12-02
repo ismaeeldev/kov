@@ -8,6 +8,7 @@ import { useAuth } from '@/hooks/useAuth'
 import { useMinDuration } from '@/hooks/useMinDuration'
 import { useOwnerRecord } from '@/hooks/useOwnerRecord'
 import { generateFecFile, fecFileName, type FecRow } from '@/lib/calc/generateFec'
+import { roundBankers } from '@/lib/calc/quoteTotals'
 import { apiRead, apiWrite, ApiTimeoutError } from '@/lib/apiClient'
 
 type Format = 'pennylane' | 'tiime' | 'fec' | 'pdf_excel'
@@ -242,6 +243,22 @@ export default function AccountingExportPage() {
         // to filter per-row instead (module 16 deep audit, 2026-10-08).
         const includedInvoices = categories.has('sales_invoices') ? invoices : []
         for (const invoice of includedInvoices) {
+          // Independently found while re-verifying another VAT question
+          // (2026-12-02): this previously credited the full TTC amount
+          // straight to 706000 (revenue) with no line ever crediting a
+          // VAT-collected liability account — every sales invoice exported
+          // overstated taxable revenue by the VAT amount and tracked no
+          // VAT payable at all. Same ttc - ttc/(1+rate/100) formula already
+          // used for the on-screen "TVA collectée" tile below (vatCollected)
+          // — rounding the VAT leg once and deriving HT as ttc minus that
+          // rounded figure (not rounding both independently) guarantees the
+          // two credit legs always sum exactly to the debit, never off by a
+          // rounding cent.
+          const ttc = Number(invoice.amount_ttc)
+          const rate = invoice.quote?.vat_rate ?? 20
+          const vatAmount = roundBankers(ttc - ttc / (1 + rate / 100))
+          const htAmount = roundBankers(ttc - vatAmount)
+
           rows.push({
             journalCode: 'VE',
             journalLib: 'Journal des ventes',
@@ -252,7 +269,7 @@ export default function AccountingExportPage() {
             pieceRef: invoice.quote?.reference ?? invoice.id,
             pieceDate: invoice.issued_at ?? start,
             ecritureLib: `Facture ${invoice.quote?.reference ?? invoice.id}`,
-            debit: invoice.amount_ttc,
+            debit: ttc,
             credit: 0,
             validDate: invoice.issued_at ?? start,
           })
@@ -267,7 +284,21 @@ export default function AccountingExportPage() {
             pieceDate: invoice.issued_at ?? start,
             ecritureLib: `Facture ${invoice.quote?.reference ?? invoice.id}`,
             debit: 0,
-            credit: invoice.amount_ttc,
+            credit: htAmount,
+            validDate: invoice.issued_at ?? start,
+          })
+          rows.push({
+            journalCode: 'VE',
+            journalLib: 'Journal des ventes',
+            ecritureNum: String(ecritureNum),
+            ecritureDate: invoice.issued_at ?? start,
+            compteNum: '445710',
+            compteLib: 'TVA collectée',
+            pieceRef: invoice.quote?.reference ?? invoice.id,
+            pieceDate: invoice.issued_at ?? start,
+            ecritureLib: `Facture ${invoice.quote?.reference ?? invoice.id}`,
+            debit: 0,
+            credit: vatAmount,
             validDate: invoice.issued_at ?? start,
           })
           ecritureNum += 1
