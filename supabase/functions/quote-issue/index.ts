@@ -187,12 +187,43 @@ Deno.serve(withCors(async (req: Request) => {
 
   const admin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY)
 
-  const { data: quote, error: quoteError } = await admin
-    .from('quotes')
-    .select('*')
-    .eq('id', quoteId)
-    .eq('owner_id', user.id)
-    .single()
+  // Latency fix (client-reported ~12s to issue a quote, 2026-11-27): quote,
+  // business and lines each depend only on quoteId/user.id, which are both
+  // already known at this point — none of the three depends on another's
+  // result. Running them as four sequential round trips (this, then client,
+  // then business, then lines) measurably added multiple seconds; live
+  // profiling (3 back-to-back local issuances) showed a consistent 2.8-3.9s
+  // request duration with no cold-start drop-off between calls, pointing at
+  // the sequential chain itself rather than infra warm-up. `client` still
+  // has to wait — it genuinely needs quote.client_id — so it stays as its
+  // own step after this batch resolves.
+  //
+  // Trade-off: on a failure path (e.g. quote not found), business/lines now
+  // get fetched anyway where they previously wouldn't have — a few wasted
+  // reads in the uncommon case, in exchange for real savings on every
+  // successful issuance, the overwhelmingly common path. Error-priority
+  // order to the caller is unchanged: quote checks still report first, then
+  // client, then business, then lines — only the underlying fetches moved
+  // earlier, not the order these are evaluated in.
+  const [
+    { data: quote, error: quoteError },
+    { data: business, error: businessError },
+    { data: lines, error: linesError },
+  ] = await Promise.all([
+    admin.from('quotes').select('*').eq('id', quoteId).eq('owner_id', user.id).single(),
+    admin
+      .from('businesses')
+      .select(
+        'legal_name, siren, address, phone, email, legal_mentions, default_vat_rate, legal_fields_complete',
+      )
+      .eq('owner_id', user.id)
+      .single(),
+    admin
+      .from('quote_lines')
+      .select('designation, unit, quantity, unit_price, purchase_price, sort_order')
+      .eq('quote_id', quoteId)
+      .order('sort_order', { ascending: true }),
+  ])
 
   if (quoteError || !quote) {
     return new Response(JSON.stringify({ error: 'Quote not found or not owned by caller' }), {
@@ -221,13 +252,6 @@ Deno.serve(withCors(async (req: Request) => {
     })
   }
 
-  const { data: business, error: businessError } = await admin
-    .from('businesses')
-    .select(
-      'legal_name, siren, address, phone, email, legal_mentions, default_vat_rate, legal_fields_complete',
-    )
-    .eq('owner_id', user.id)
-    .single()
   if (businessError || !business) {
     return new Response(
       JSON.stringify({
@@ -255,11 +279,6 @@ Deno.serve(withCors(async (req: Request) => {
     )
   }
 
-  const { data: lines, error: linesError } = await admin
-    .from('quote_lines')
-    .select('designation, unit, quantity, unit_price, purchase_price, sort_order')
-    .eq('quote_id', quoteId)
-    .order('sort_order', { ascending: true })
   if (linesError) {
     return new Response(JSON.stringify({ error: linesError.message }), { status: 500 })
   }

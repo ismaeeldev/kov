@@ -93,9 +93,13 @@ After that, steps are ordered by: blocking > visible-to-every-user > correctness
 **Test prompt:**
 > Issue a quote on the live site while watching the Network tab / server function logs. Time each step in the chain (fetch calls vs. PDF generation vs. storage upload) to find where the 12s actually goes, then fix the specific bottleneck (likely candidates: unnecessary sequential awaits that could run in parallel, or cold-start latency on the edge function).
 
----
+**Update — investigated and a fix applied, but NOT live-verified (deploy access limitation):**
 
-## Step 8 — Make the agent actually look up existing quotes
+Profiled live against a local dev server (3 back-to-back quote issuances, same session): the `quote-issue` request itself consistently took 2.8-3.9s, with no dramatic drop-off between the first and later calls — ruling out cold-start as the main cause and pointing at the sequential chain of round trips (quote → client → business → lines, each awaited one after another) as the real cost.
+
+Of those four, `client` genuinely depends on `quote.client_id` and can't move — but `quote`, `business`, and `lines` each only depend on `quoteId`/`user.id`, both already known before any of the three starts. Changed them to run as one `Promise.all` batch, with `client` fetched afterward once `quote.client_id` is known. Error-priority order to the caller is unchanged (quote → client → business → lines, same as before) — only *when* the underlying reads fire moved earlier, not the order they're checked in. Trade-off: on a failure path (e.g. quote not found) business/lines are now fetched anyway where they previously wouldn't have been — a few wasted reads in an uncommon case, for real latency savings on every successful issuance.
+
+**Why this isn't marked verified:** Supabase Edge Functions aren't executed by the local dev server — `npm run dev` only serves the frontend; `quote-issue` runs on Supabase's own infrastructure and has to be deployed (`supabase functions deploy quote-issue` or equivalent) before this code change takes effect anywhere, including the local dev environment used to test every other step in this plan. This session has no Supabase CLI deploy access (no `SUPABASE_ACCESS_TOKEN`, not logged in). The diff was reviewed carefully by hand instead (destructuring order, preserved error-status codes, preserved check order) but has not been exercised live. **Needs a deploy + a fresh profiling pass (same method as above) before this can be called done.**
 
 **Confirmed:** Neither `agent-intent-extract/index.ts` nor `agent-plan-generate/index.ts` queries the `quotes` table at all. `agent-plan-generate` requires an already-resolved `matched_client_id` (via a `clients`-only lookup) and `agent-intent-extract` only queries `projects` and invoice-like records for context — never quotes. This is why "relance mes devis en attente" and "Bernard accepted the quote, make the deposit invoice" both fail: there is no code path that looks up a quote by client name or by status at all, not a bug in an existing lookup — the lookup doesn't exist yet.
 
