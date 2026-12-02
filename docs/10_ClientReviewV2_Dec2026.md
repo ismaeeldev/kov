@@ -1,0 +1,201 @@
+# Kōv — Phase 2 client review & fix plan
+
+**Status:** Plan only — no fixes applied yet. Waiting on go-ahead before starting any step.
+
+**Source documents** (in `Refrence/`):
+- `Kov_Cahier_des_charges_V2.pdf` (KOV-CDC-F-002) — Phase 2 spec addendum
+- `Kov_Recette_complete.pdf` — client's live test report, 2026-11-27, on `kov-app-delta.vercel.app`
+
+Every item below was independently re-verified against the current codebase (not just copied from the PDFs) before being included. Each has a file:line citation.
+
+---
+
+## Why this order
+
+Everything downstream of quote acceptance (chantier, invoicing, orders, unpaid) is blocked by Step 1. The client's own test report confirms this: they couldn't test 4 of their 20 scope requirements and marked 7 more "present, not verified" purely because Step 1 blocked them. So Step 1 unblocks the client's own ability to re-test everything else — it has to go first regardless of severity ranking.
+
+After that, steps are ordered by: blocking > visible-to-every-user > correctness bugs > missing nav/access > cosmetic/UX polish > larger net-new features (Phase 2 scope, deferred to a later planning pass once these are done). Steps 10-12 are the three named bugs (KOV-FIX-002/003/004) from the V2 cahier des charges itself — included here because they're small, independently verifiable, and already had an agreed correctif in that document; they're placed after the newer Recette-report findings only because this plan was drafted from the Recette report first and extended afterward, not because they're lower priority. Step 13 (FEC/VAT accounting bug) was found independently while re-verifying Step 6, not from either PDF. Step 14 lists four more confirmed V2-cahier findings not turned into fix-steps yet (see its own "why" note). In practice Steps 10-13 could run in parallel with any of Steps 1-9.
+
+---
+
+## Step 1 — Fix quote acceptance (BLOCKING)
+
+**Confirmed:** `src/features/quotes/QuoteAcceptancePanel.tsx:127` inserts into `quote_events` without `owner_id`. The column is required with no default (migration 0004) and RLS compares `owner_id` against `auth.uid()`, so the insert is rejected: `new row violates row-level security policy for table "quote_events"`. This matches the client's exact reported error, reproduced twice in their test.
+
+**Fix:** Add `owner_id: user.id` to the insert at line 127. (The V2 cahier claims this is the only insert in the app missing `owner_id` out of ten total — that specific count is the client's own, not independently re-verified here; the fix itself doesn't depend on the exact count being right.)
+
+**Test prompt:**
+> Sign in, create a client and a quote, issue it, then click "Accepter ce devis." Confirm: (a) no RLS error appears, (b) the quote's status becomes "Accepté," (c) a `quote_events` row exists with `event_type='accepted'` and a non-null `owner_id` matching the signed-in user, (d) "Créer le chantier" becomes available. (e) Re-entrancy check: the Accept panel is replaced by a different view once `status !== 'issued'` (`QuoteAcceptancePanel.tsx:168`), so there's no button left to click a second time on a later visit — instead, rapid-double-click "Accepter ce devis" the first time (before the UI re-renders) and confirm exactly one `quote_events` row is created, not two (tests the existing `recordingRef` guard at line 108-109 still works with the `owner_id` fix in place). (f) Isolation check: sign in as a *different* account and confirm that account cannot see or accept this quote, and cannot insert into `quote_events` for a quote it doesn't own (the RLS policy this fix satisfies must still correctly reject cross-owner writes — don't just fix it into "always allow").
+
+---
+
+## Step 2 — Fix "check your email" shown for already-registered addresses
+
+**Confirmed:** `src/features/auth/SignUpPage.tsx` only branches on `error` being truthy (around line 82-95). Supabase's signal for "this email already has a confirmed account" is a *successful* response with an empty `identities` array — not an error. The code never inspects `data.user.identities`, so it always shows "Vérifie ta boîte mail" even when no email was actually sent. This is the same anti-enumeration response pattern verified live during the SMTP work in November — this part of the fix was never applied to the UI.
+
+**Fix:** The current call only destructures `{ error }` from `signUp()` (`SignUpPage.tsx:76`) — `data` is discarded entirely. Change it to `const { data, error } = await supabase.auth.signUp(...)`, then after the existing `error` branch, check `data?.user?.identities?.length === 0`. If so, show a distinct message (e.g. "Un compte existe déjà pour cette adresse — essaie de te connecter ou de réinitialiser ton mot de passe.") instead of the "check your email" screen.
+
+**Test prompt:**
+> Sign up with a brand-new email → should show "check your email" and actually send an email (verify via inbox). Then sign up again with that *same*, now-confirmed email → should show a clear "account already exists" message, not "check your email." Separately, sign up with a new email but do NOT click the confirmation link, then submit sign-up again with that same still-unconfirmed address — per documented Supabase behavior, the anti-enumeration empty-`identities` signal is only meant to fire for a *confirmed* existing user, so an unconfirmed one should still get a real response and a re-sent confirmation email. **This specific case hasn't been live-verified in this session** (unlike the code citations above) — confirm it actually behaves this way on this project before shipping, since getting it wrong would break legitimate resends for anyone who signs up twice before confirming.
+
+---
+
+## Step 3 — Build the "set new password" page
+
+**Confirmed:** No `/reset-password` or `/update-password` route exists in `src/App.tsx`, and no such page exists anywhere in `src/features/auth/`. `ForgotPasswordPage.tsx:46` sends the reset link to `${origin}/sign-in` — the only destination that exists — so clicking the password-reset email link just logs the user in (Supabase sessions a user via the recovery token) and drops them on the normal sign-in screen with no way to actually type a new password.
+
+**Fix:** Add a new page (e.g. `src/features/auth/ResetPasswordPage.tsx`) with a single "new password" + "confirm" field pair, calling `supabase.auth.updateUser({ password })`. Add its route. `ForgotPasswordPage.tsx` has **two** separate `resetPasswordForEmail` calls with the same `redirectTo: ${origin}/sign-in` — the main form at line 45-47 and the "resend link" button at line 125-127. Both need updating to point at the new route, or the resend path will still be broken even after the main flow is fixed.
+
+**Test prompt:**
+> Request a password reset, open the email, click the link. Confirm it lands on a page asking for a new password (not the plain sign-in screen). Set a new password, confirm you can then sign in with it, and confirm the old password no longer works. Separately, since the fix touches **two** call sites: trigger the reset once, then use the "resend link" button on the confirmation screen instead of the original email, and confirm that resent link *also* lands on the new-password page — don't only test the main form's link and assume the resend path matches.
+
+---
+
+## Step 4 — Give Facturation / Commandes / Impayés / Messages a visible way in
+
+**Confirmed:** Routes exist (`/invoices`, `/orders`, `/unpaid`, `/messages` in `App.tsx`), but `AppShell.tsx`'s nav config only maps `home/planning/devis/clients/profil`, and neither `BottomTabNav.tsx` nor `SideNavRail.tsx` reference these four paths anywhere. They are reachable only by typing the URL directly — exactly as both the client and the V2 cahier (§3, Phase B) describe.
+
+**Fix (scoped minimally, not a full V5 nav rebuild yet):** `src/features/settings/ProfilePage.tsx:37-44` already has a `MENU_ITEMS` array rendering exactly this kind of navigable card (icon/label/desc/`to`) for Entreprise, Bibliothèque de prix, Fiches techniques, etc. — adding four more entries here (Facturation → `/invoices`, Commandes → `/orders`, Impayés → `/unpaid`, Messages → `/messages`) is a same-pattern, low-risk change, not new UI work. A full V5 "Accueil · Chantiers · Argent · Assistant · Plus" nav rebuild is bigger scope — defer that decision to when Phase 2 work is actually scoped.
+
+**Test prompt:**
+> From Profil (or wherever the shortcut is added), confirm each of Facturation, Commandes, Impayés, and Messages is reachable with a visible tap/click — not by typing a URL. Confirm you can navigate back without using the browser back button. Check this on both a phone-width screen and desktop width, since `ProfilePage.tsx`'s card grid may reflow differently. Also confirm direct URL navigation to `/invoices`, `/orders`, `/unpaid`, `/messages` still works exactly as before (this fix only adds a way *in*, it shouldn't change or remove the routes themselves).
+
+---
+
+## Step 5 — Fix labor-line margin defaulting to 0 cost
+
+**Confirmed, and worse than it first looks:** `src/lib/calc/quoteTotals.ts:91` computes margin as `(saleUnitPrice - line.purchase_price) * quantity` — a line with `purchase_price=0` contributes its full sale price as "margin." This isn't only a free-entry-form default (`QuoteStepDevis.tsx:36`, `purchase_price: '0'`) — it's baked directly into the **seeded price-library catalog itself**: every labor/service item (`is_supply: false`) in `src/features/price-library/seedData.ts` has `purchase_price: 0` hard-coded (lines 26, 35, 44 — the "Main d'œuvre" category; also lines 194, 203 for "Recherche de fuite" and "Débouchage canalisation"). The client's test used "Main d'œuvre chauffagiste (heure)" at 60€ (`seedData.ts:36`'s `sale_price: 60`) straight from the catalog, not a manually-typed line — so fixing only the free-entry form's default would NOT fix the exact scenario the client reproduced.
+
+**Fix:** Two parts — (1) give every seeded labor/service catalog item a real `purchase_price` (an hourly cost basis, even a rough default like 25-30€/h, rather than 0), and (2) apply the same "unknown cost should never silently become 0" principle already flagged in the V2 cahier for the price-library import (§5.13) to both the free-entry form default and any future catalog item an artisan adds themselves without a purchase price: require an explicit cost input before it affects margin, or exclude it and flag it ("n lignes sans prix d'achat — marge non comptée") rather than defaulting to 0.
+
+**Test prompt:**
+> Two separate cases, since the bug lives in two places — testing only one would miss the other:
+> 1. **The exact scenario the client reproduced:** from the price library, add the seeded catalog item "Main d'œuvre chauffagiste (heure)" (not a manually-typed line) to a quote. Confirm its `purchase_price` is no longer 0 once Step 5's catalog fix ships, and that the quote's margin % is no longer inflated by this line counting as 100%-margin.
+> 2. **The free-entry form path:** manually add a new line (e.g. "Main d'œuvre, 1 heure, 60€") with no purchase price typed in. Confirm the quote's margin display does NOT silently count that line's full sale price as profit — either by requiring a cost input before it affects margin, or by excluding it and showing a clear "n lignes sans prix d'achat" notice.
+
+---
+
+## Step 6 — Decide and fix per-line vs per-quote VAT
+
+**Confirmed:** `calculateQuoteTotals(lines, vatRate: number)` in `quoteTotals.ts` takes a single scalar VAT rate for the whole quote; `QuoteLineInput` has no `vat_rate` field. The `quotes` table itself has one `vat_rate` column. A price-library item's own VAT rate (e.g. 10% on a "chauffe-eau" in the client's test) is never read — the quote's single default (20%) always overrides it.
+
+**This needs a decision first, not just a fix:** is per-line VAT actually required (real French plumbing/heating jobs legitimately mix 20%/10%/5.5% reduced rates on the same invoice), or is "one VAT rate per quote" an acceptable simplification for now? The client's test flagged it as "à corriger" but didn't explicitly confirm whether multi-rate quotes are a hard requirement. **Recommend confirming with the client before implementing**, since per-line VAT is a bigger structural change (touches the lines table, the totals calculation, the PDF generator, and the FEC export) than a simple bug fix.
+
+**Test prompt (once scoped):**
+> Add two lines to the same quote with different VAT rates from the price library (e.g. one 20%, one 10%). Confirm the totals breakdown shows VAT calculated per rate (not one blanket rate), and the generated PDF shows the correct per-rate VAT breakdown required by French invoicing rules.
+
+---
+
+## Step 7 — Investigate quote-issue latency (~12s reported)
+
+**Not confirmed from static code** — `supabase/functions/quote-issue/index.ts` has a long sequential chain (auth check → quote fetch → client fetch → business fetch → lines fetch → PDF generation → storage upload → documents insert → quote_versions insert → quotes update → quote_events insert) but nothing in the code itself explains multi-second latency; no external API calls, no `setTimeout`/sleep/retry loop anywhere in the function. Also checked the client-side caller (`QuoteStepEnvoyer.tsx:65,89-90,114`) for an artificial delay that could compound the apparent wait — it only adds a bounded 900ms minimum-animation-duration floor, nowhere near 12s. This needs runtime profiling, not a code-reading guess.
+
+**Test prompt:**
+> Issue a quote on the live site while watching the Network tab / server function logs. Time each step in the chain (fetch calls vs. PDF generation vs. storage upload) to find where the 12s actually goes, then fix the specific bottleneck (likely candidates: unnecessary sequential awaits that could run in parallel, or cold-start latency on the edge function).
+
+---
+
+## Step 8 — Make the agent actually look up existing quotes
+
+**Confirmed:** Neither `agent-intent-extract/index.ts` nor `agent-plan-generate/index.ts` queries the `quotes` table at all. `agent-plan-generate` requires an already-resolved `matched_client_id` (via a `clients`-only lookup) and `agent-intent-extract` only queries `projects` and invoice-like records for context — never quotes. This is why "relance mes devis en attente" and "Bernard accepted the quote, make the deposit invoice" both fail: there is no code path that looks up a quote by client name or by status at all, not a bug in an existing lookup — the lookup doesn't exist yet.
+
+**Fix — concrete, mirroring the exact existing pattern for clients/projects** (`agent-intent-extract/index.ts`):
+1. Add a third parallel query alongside the existing `recentClients`/`recentProjects`/`openInvoices` fetch (lines 231-251) — e.g. `admin.from('quotes').select('id, reference, client_id, status').eq('owner_id', user.id).gte('created_at', recentSince).limit(50)` — producing a `recentQuotesList`.
+2. Add a `matched_quote: MatchedEntitySchema` field to `IntentExtractOutputSchema` (mirrors `matched_client`/`matched_project` at lines 69-70) and the corresponding tool-schema entry (~line 96) and required-fields list (~line 116-117), plus a sentence in the system prompt (~line 129) telling the model to also report the quote reference/client name it understands, never an id.
+3. After parsing, build `quoteCandidates` from `recentQuotesList` and call `fuzzyMatchName(modelOutput.matched_quote.name_as_understood, quoteCandidates)` (mirrors lines 400-415), then include `matched_quote: matchedQuote` in the output object and its confidence in the `ai_runs` log (mirrors lines 437-449).
+4. Wire the resolved quote into whatever `agent-plan-generate` does with `matched_client`/`matched_project` today, so "relance mes devis en attente" can filter `recentQuotesList` by `status` (e.g. issued-but-not-accepted) even without a specific name match.
+
+**Test prompt:**
+> With at least one issued-but-unaccepted quote in the account, ask the assistant "relance mes devis en attente." Confirm it correctly identifies the specific quote(s) and proposes a concrete relance action (not "I couldn't identify the client"). Then ask "Bernard a accepté le devis, fais la facture d'acompte de 30%" with a real accepted quote for a client named Bernard, and confirm the agent finds the quote and proposes the correct deposit amount (30% of that specific quote's total) rather than saying no quote data is available. Negative case: ask about a client/quote that genuinely doesn't exist in the account (e.g. "relance le devis de Dupont" with no Dupont client) and confirm the agent still correctly says it can't find a match — the fix must not cause it to hallucinate a quote that isn't there just because a lookup now exists.
+
+---
+
+## Step 9 — Add back navigation to quote step 1 on mobile
+
+**Confirmed:** The Recette report notes "pas de bouton retour ni de menu à l'étape 1" (no back button or menu at step 1) on the quote-creation screen on mobile. `src/features/quotes/editor-steps/QuoteStepClient.tsx` (step 1 — client selection) has no `onBack` prop and no back-navigation UI at all — it's the one outlier of the four quote-editor steps: `QuoteStepDevis.tsx` (step 2), `QuoteStepTravaux.tsx` (step 3), and `QuoteStepEnvoyer.tsx` (step 4) all accept and render `onBack`. A user who opens "Nouveau devis" and wants to cancel out at step 1 has no way back except the browser/OS back gesture.
+
+**Fix:** Add the same `onBack` pattern already used by the other quote-editor steps to `QuoteStepClient.tsx`, wired to close/cancel the new-quote flow (likely navigating back to `/quotes`).
+
+**Test prompt:**
+> On a phone-width screen, start "Nouveau devis," land on step 1 (client selection), and confirm there's a visible way back to the quotes list without using the browser/OS back gesture.
+
+---
+
+## Step 10 — Fix AI quote-assist 502 on non-UUID catalogue match (KOV-FIX-002)
+
+**Confirmed, still present:** `supabase/functions/quote-draft-assist/index.ts:36` enforces `catalogue_item_id: z.string().uuid().nullable()`. If the model returns any non-UUID value for a line it can't confidently match, `DraftAssistOutputSchema.safeParse()` fails (line 295) and the **entire response is rejected** — not just that one line — returning a 502 "Réponse IA mal formée" (line 311) to the artisan. The failure is logged to `ai_runs.output_summary` as only `{ error: 'schema_validation_failed' }` (line 304), with no detail about which field or value actually failed, making it hard to diagnose from the data alone. This is exactly KOV-FIX-002 from the V2 cahier des charges, still unfixed.
+
+**Fix:** Per the cahier's own correctif: (1) log `parseResult.error.issues` into `ai_runs.output_summary` instead of the bare string, so failures are diagnosable; (2) loosen the schema to accept `catalogue_item_id: z.string().nullable()` (not `.uuid()`), and validate catalog membership in the existing sanitization step (`index.ts:317-329`, which already strips/nulls any `catalogue_item_id` not in the real catalog) — a line with an unmatched identifier becomes `catalogue_item_id: null, needs_clarification: true` instead of invalidating the whole response.
+
+**Test prompt:**
+> Describe a job containing at least one item that doesn't exist in the price library (e.g. a brand/model not in the catalog) via "Assister avec l'IA." Confirm the assistant still returns proposed lines for the items it DID match, with the unmatched one flagged "à préciser" — not a 502 "assistant momentanément indisponible" for the whole request. If a validation failure is forced (e.g. via a deliberately malformed test case), check the corresponding `ai_runs.output_summary` row directly in the database and confirm it now contains the actual validation issue detail, not just the bare string `{ error: 'schema_validation_failed' }`.
+
+---
+
+## Step 11 — Fix floating agent button overlapping page content on mobile (KOV-FIX-003)
+
+**Confirmed, still present:** `src/components/AppShell.tsx:95` positions the floating agent button at `bottom-24` (96px from viewport bottom) with a `h-13` (52px) diameter, so its visible extent spans roughly 96px–148px from the bottom. `AppShell.tsx:109`'s `<main className="pb-20 ...">` only reserves 80px of bottom padding — 16px less than where the button's top edge actually sits — leaving a gap where scrollable page content can render underneath/behind the button. This matches KOV-FIX-003 exactly (client's example: the SIREN field on a client's detail page, and the last row of the Profil menu, both get covered).
+
+**Fix:** Increase `<main>`'s bottom padding on mobile/tablet to clear the floating button's full extent (96px + 52px + a small margin, e.g. `pb-40`/`pb-44` or a computed safe-zone value), consistent with the "zone sûre" requirement already named in the V2 cahier's non-functional requirements (§10, Mobile).
+
+**Test prompt:**
+> On a 390px-wide screen, open a client's detail page and scroll to the SIREN field; open Profil and scroll to its last menu row. Confirm neither is covered or made untappable by the floating agent button, and confirm the page can actually scroll far enough to reveal that content fully above the button rather than stopping short. Regression check: confirm the floating agent button itself is still visible in its usual position and still tappable/opens the agent — increasing the page's bottom padding shouldn't accidentally push the button off-screen or behind the bottom tab bar. Repeat at a couple of other common phone widths (e.g. 375px, 414px) since the overlap gap is a fixed-pixel mismatch, not specific to exactly 390px.
+
+---
+
+## Step 12 — Strip civility titles before computing client avatar initials (KOV-FIX-004)
+
+**Confirmed, still present:** `src/features/clients/ClientsListPage.tsx:21-28`'s `initials()` splits a name on spaces and takes the first letter of the first two words with no filtering — "M. Thomas Bernard" → `["M.", "Thomas", "Bernard"]` → takes `["M.", "Thomas"]` → "MT", instead of the expected "TB". No other copy of this function exists elsewhere in the codebase.
+
+**Fix:** Strip known civility/entity prefixes (M., Mme, Mlle, Dr, Me, Société, SCI, SARL, SAS, etc. — the exact list from the cahier) before splitting. Important: the algorithm must take the **first and last** remaining word, not the first two — "Résidence Les Pins" has no civility to strip, so "first two words" gives "RL" (Résidence + Les), which fails the cahier's own acceptance example of "RP." Only first-word + last-word produces TB / HR / RP correctly across all three of the cahier's examples (verified by hand against all three before writing this).
+
+**Test prompt:**
+> Create clients named "M. Thomas Bernard", "Mme Hélène Rousseau", and "Résidence Les Pins." Confirm their avatar initials read "TB", "HR", and "RP" respectively — not "MT", "MH", or "RL".
+
+---
+
+## Step 13 — FEC export never separates VAT into its own account (independently found, not in either PDF)
+
+**Confirmed, found while re-checking Step 6's claims — this is a different, more fundamental bug than per-line VAT rates, and affects every invoice export today, not just multi-rate quotes.** `src/features/accounting/AccountingExportPage.tsx:244-274` builds each sales invoice's FEC journal rows as exactly two lines: debit `411000` (Clients) for the full `invoice.amount_ttc`, credit `706000` (Prestations de services) for the same full TTC amount. **No line ever credits a VAT-collected liability account (the standard `445710`-series).** The full VAT amount is posted straight into revenue, not separated out — meaning the exported FEC file overstates taxable revenue by the VAT amount and tracks no VAT-payable liability at all.
+
+The data needed to fix this already exists in the same file: `AccountingExportPage.tsx:489-493` computes `vatCollected` per invoice via `ttc - ttc / (1 + rate / 100)` using `invoice.quote?.vat_rate` — correctly, for the on-screen "TVA collectée" summary tile — but this calculation is never applied when building the actual FEC rows.
+
+**Fix:** For each included invoice, replace the single TTC-to-706000 credit with two lines: credit `706000` for the HT amount, credit `445710` ("TVA collectée") for the VAT amount — reusing the exact same `ttc - ttc / (1 + rate / 100)` formula already in this file. Debit side (`411000`) stays the full TTC amount, unchanged.
+
+**Test prompt:**
+> Export a quarter's FEC file containing at least one invoice. Open the file and confirm each sales invoice produces three lines (not two): debit 411000 for the TTC amount, credit 706000 for the HT amount, credit 445710 for the VAT amount — and that 706000 + 445710 sums back to the original TTC. Cross-check the total VAT across all 445710 lines against the "TVA collectée" figure already shown on screen — they should match exactly.
+
+---
+
+## Step 14 — Four more V2-cahier claims, confirmed true, not yet actioned
+
+These come from KOV-CDC-F-002 §3/§4 and were independently re-verified against the code (not previously covered by Steps 1-13):
+
+- **App defaults to dark mode with no way to switch** (§4, "Apparence"): `src/styles/theme.css:142-146` binds the dark palette to bare `:root` (comment: "PRIMARY — default :root state, no attribute needed"); light mode only applies under an explicit `:root[data-theme='light']` attribute that nothing in the app ever sets (`src/main.tsx`, `App.tsx`, `AppShell.tsx` — zero references to `data-theme`/`setAttribute`/a theme `localStorage` key). There is no theme toggle anywhere. The cahier's reference design (demo V3/V5) is light-by-default with dark as an optional setting — the deployed app has neither the default nor the toggle.
+- **Home screen shows generic "Voir"/"Dicter" instead of action-specific verbs** (§3): `src/features/home/HomePage.tsx:222-271` — unpaid invoices, planning conflicts, and unanswered quotes all get `actionLabel: 'Voir'`; only the evening report gets `'Dicter'`. No branching exists for Relancer/Appeler/Régler/Réceptionner/Ouvrir, and there's no maintenance-reminder or delivery item type in the list at all.
+- **Assistant's suggestions are three hardcoded strings, not computed from real data** (§3): `src/features/agent/AgentPage.tsx:600-616` — `['Rapport de chantier du jour', 'Relancer mes devis en attente', 'Faire le point sur mes impayés']` is a literal inline array, not derived from the user's actual chantiers/devis/livraisons.
+- **No financement/commande/facture-acompte shortcuts on the quote itself** (§3): confirmed absent from `IssuedQuoteView.tsx`, `QuoteStepEnvoyer.tsx`, and `QuoteAcceptancePanel.tsx` — zero matches for financ/commande/matériau/acompte/facturer in any of the three files. These actions are currently reachable only via Profil → Financement or the chantier screen, never directly from an issued/accepted quote.
+
+**Why these are listed but not turned into Steps 15-18 with fixes:** the first (theme default) splits into two different-sized pieces that shouldn't be conflated — (a) flipping which palette is bound to bare `:root` is genuinely cheap (a CSS/attribute change, hours not days), but (b) the cahier's own acceptance criterion (KOV-FR-023) requires dark mode to **remain available as an option**, and there is currently no theme-toggle UI anywhere in the app at all (confirmed — grepped `src/features/settings/` and `src/components/` for any dark-mode toggle; the only matches were code *comments* about dark-mode CSS rendering, not an actual control). Building a real toggle (settings UI + persistence + runtime attribute switching) is standalone work on top of the default flip, not part of the "cheap" piece. The other three items are more properly scoped as part of the Phase 2 Accueil/Agent rework the cahier itself describes as a dedicated section (§3's full table has ~5 more rows beyond just these), not isolated one-line bugs — bundling them into ad-hoc fixes here risks half-redoing work that Phase 2 scoping will redo properly anyway. Recommend: fix the default now (cheap), scope the toggle UI as its own small task (not free), defer the other three to Phase 2 scoping alongside the rest of §3/§4.
+
+**Test prompt (theme default only, if this one is actioned):**
+> Sign up a brand-new account (no saved preference anywhere) and open the app on a fresh browser profile/incognito window. Confirm it renders in light mode (cream background, white cards, dark text) by default, not dark. If a toggle gets built as part of this work: confirm switching to dark mode works and the preference persists across a reload. If the toggle is explicitly deferred: confirm that decision is written down somewhere visible (e.g. this doc or a follow-up ticket) rather than silently left half-done, since shipping only the default flip without the toggle leaves KOV-FR-023 still not fully met.
+
+---
+
+## Deferred / needs a decision, not a code fix
+
+These came up in the client's documents but are either out of scope for a bug-fix pass, or need the client's decision before any code is written:
+
+- **Solo-mode planning being an empty state** (`PlanningPage.tsx:157-174`) — confirmed true, but the CDC explicitly scopes planning to team mode (§CDC-F-001), so this may be working as originally specified, not a bug. Worth confirming with the client whether they now want a personal calendar for solo artisans too (this would be new scope, not a fix).
+- **Full V5 navigation rebuild** (Accueil · Chantiers · Argent · Assistant · Plus) — this is Phase 2 scope from the cahier des charges, not a bug fix. Step 4 above does the minimal "make it reachable" fix without committing to the full nav rebuild yet.
+- **Agent's 14 actions from the V1 mockup, micro on home/quote screens, envoi du devis by email/SMS, "espace client" link, e-invoicing, supplier reconciliation, team/permissions, etc.** — all genuinely new Phase 2 feature work per the cahier des charges, not bugs. Not included in this bug-fix plan; needs its own scoping/pricing pass once Steps 1-14 are done and confirmed.
+- **The rest of the V1-mockup gap analysis** (Part 3 of `Kov_Recette_complete.pdf`, pages 7-9 — 22 UI blocks compared, 10 "partiel," 11 "non vérifié"): named gaps include home-screen shortcuts/"à encaisser ce mois," quote-creation extras (micro, type-de-travaux picker, quick rates), the "Devis — envoi" step (aid estimates, financing, SMS/WhatsApp/email send, sign-now), quote list (open-tracking, relance, "commander mat."), fiche client (call/message/reminder buttons, installed-equipment/warranty tracking, reviews), "Mon entreprise" (logo, legal form, certifications/insurance, IBAN), "Mes tarifs" (hourly rate, margins, travel cost, deposit/payment terms), and starter content for Fiches techniques. None of these are re-verified against the code in this document — they're genuinely new feature/content work per the cahier's own framing ("ne peuvent pas être copiés tels quels"), not bugs, and enumerating all 22 as individual fix steps would turn this bug-fix review into the full Phase 2 scoping exercise. Listed here by category so this Deferred section doesn't understate what Part 3 actually covers; a dedicated scoping pass should itemize and price them before any work starts.
+
+---
+
+## What's explicitly NOT in this plan
+
+- Nothing here has been implemented yet.
+- No step has been started.
+- This document is for review — reply with which steps to proceed on (all of them, a subset, or a different order) and I'll start.

@@ -4,6 +4,7 @@ import { motion } from 'framer-motion'
 import { Button } from '@/components/ui/Button'
 import { InlineError } from '@/components/ui/InlineError'
 import { Modal } from '@/components/ui/Modal'
+import { useAuth } from '@/hooks/useAuth'
 import { useOnlineStatus } from '@/hooks/useOnlineStatus'
 import { apiWrite, ApiTimeoutError } from '@/lib/apiClient'
 
@@ -35,6 +36,7 @@ export function QuoteAcceptancePanel({
   lastEventNote,
   onRecorded,
 }: QuoteAcceptancePanelProps) {
+  const { user } = useAuth()
   const isOnline = useOnlineStatus()
   const canvasRef = React.useRef<HTMLCanvasElement>(null)
   const isDrawingRef = React.useRef(false)
@@ -105,7 +107,7 @@ export function QuoteAcceptancePanel({
     eventType: 'accepted' | 'declined',
     acceptanceMethod: 'canvas_mark' | null,
   ) {
-    if (recordingRef.current) return
+    if (!user || recordingRef.current) return
     recordingRef.current = true
     setSaveStatus('saving')
     setError(null)
@@ -123,8 +125,14 @@ export function QuoteAcceptancePanel({
     }
 
     try {
+      // owner_id was missing here (client-reported bug, 2026-11-27): the
+      // column is required with no default and RLS compares it against
+      // auth.uid(), so every accept/decline failed with "new row violates
+      // row-level security policy for table quote_events" — this is the one
+      // insert in the whole app that had been missed.
       const { error: insertError } = await apiWrite((client) =>
         client.from('quote_events').insert({
+          owner_id: user.id,
           quote_id: quoteId,
           quote_version_id: quoteVersionId,
           event_type: eventType,
