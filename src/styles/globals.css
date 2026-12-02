@@ -159,11 +159,14 @@
   html {
     -webkit-text-size-adjust: 100%;
     font-family: var(--font);
-    color-scheme: dark;
+    /* Light is the default (see theme.css §2.6) — matches native form
+       controls/scrollbars to the actual default palette instead of
+       leaving them dark while the rest of the app renders light. */
+    color-scheme: light;
   }
 
-  html[data-theme='light'] {
-    color-scheme: light;
+  html[data-theme='dark'] {
+    color-scheme: dark;
   }
 
   body {

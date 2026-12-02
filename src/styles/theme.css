@@ -140,9 +140,8 @@
 }
 
 /* ============================================================
-   §2.5 — Dark mode (PRIMARY — default :root state, no attribute needed)
+   §2.5 — Dark mode (explicit opt-in — see §2.6 below for the default)
    ============================================================ */
-:root,
 :root[data-theme='dark'] {
   --page-bg: var(--noir-900);
   --surface-bg: var(--noir-700);
@@ -180,8 +179,16 @@
 }
 
 /* ============================================================
-   §2.6 — Light mode ("office mode" — secondary, explicit opt-in)
+   §2.6 — Light mode (PRIMARY — default :root state, no attribute
+   needed). Flipped from dark-as-default (client-reported, 2026-11-27 +
+   V2 cahier des charges KOV-FR-023, "Indispensable": the reference
+   demo/prototype is light-by-default with dark as an optional setting;
+   the deployed app had neither the right default nor a way to switch at
+   all). Dark mode (§2.5 above) stays fully available via the
+   data-theme='dark' attribute — nothing about dark mode's own values
+   changed, only which one applies with no attribute set.
    ============================================================ */
+:root,
 :root[data-theme='light'] {
   --page-bg: var(--bg);
   --surface-bg: var(--white);
@@ -242,13 +249,14 @@
 }
 
 /* ============================================================
-   §5 — Elevation & surface treatment (colored soft shadows, never flat gray)
+   §5 — Elevation & surface treatment (colored soft shadows, never flat
+   gray). Light is now the default here too, matching §2.6 above.
    ============================================================ */
-:root,
 :root[data-theme='dark'] {
   --shadow-raised: 0 2px 10px rgba(0, 0, 0, 0.28);
   --shadow-floating: 0 8px 24px rgba(0, 0, 0, 0.35);
 }
+:root,
 :root[data-theme='light'] {
   --shadow-raised: 0 2px 8px rgba(10, 10, 10, 0.06);
   --shadow-floating: 0 8px 24px rgba(10, 10, 10, 0.1);
