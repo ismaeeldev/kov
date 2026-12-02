@@ -1,12 +1,16 @@
 import * as React from 'react'
 import {
+  AlertTriangle,
   Banknote,
   Building2,
   ChevronRight,
+  CreditCard,
   Download,
   FileText,
   FolderInput,
   LogOut,
+  MessageSquare,
+  Package,
   Receipt,
   Shield,
   SmilePlus,
@@ -42,6 +46,16 @@ const MENU_ITEMS = [
   { to: '/profile/migration', icon: FolderInput, label: 'Reprendre mes données', desc: 'Import CSV et archives de logiciels tiers' },
   { to: '/profile/financing', icon: Banknote, label: 'Financement client', desc: 'Simulations de crédit et paiement échelonné' },
   { to: '/profile/satisfaction', icon: SmilePlus, label: 'Satisfaction client', desc: 'Relances de satisfaction et suivi post-chantier' },
+  // Client-reported gap (2026-11-27): these four screens already existed
+  // with real routes but had no entry anywhere in the app's navigation —
+  // reachable only by typing the URL directly. Minimal fix: add them here,
+  // same MENU_ITEMS pattern as everything above, rather than the larger V5
+  // nav rebuild (Accueil · Chantiers · Argent · Assistant · Plus) the
+  // cahier des charges separately describes.
+  { to: '/invoices', icon: CreditCard, label: 'Facturation', desc: 'Factures émises, statuts et export' },
+  { to: '/orders', icon: Package, label: 'Commandes', desc: 'Commandes fournisseurs et livraisons' },
+  { to: '/unpaid', icon: AlertTriangle, label: 'Impayés', desc: 'Factures en retard et relances' },
+  { to: '/messages', icon: MessageSquare, label: 'Messages', desc: 'Conversations avec tes clients' },
 ] as const
 
 type DeleteStage = 'idle' | 'confirm' | 'deleting' | 'error'
