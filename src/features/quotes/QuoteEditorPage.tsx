@@ -185,6 +185,7 @@ export default function QuoteEditorPage() {
           <QuoteStepClient
             editor={editor}
             onNext={() => setStep(1)}
+            onBack={() => navigate('/quotes')}
             isOnline={isOnline}
             onCreated={(newId) => navigate(`/quotes/${newId}/edit`, { replace: true })}
           />

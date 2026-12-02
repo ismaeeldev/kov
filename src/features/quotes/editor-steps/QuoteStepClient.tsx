@@ -12,6 +12,12 @@ interface QuoteStepClientProps {
   editor: ReturnType<typeof useQuoteEditor>
   isOnline: boolean
   onNext: () => void
+  /** Unlike every other step, this one has no previous wizard step to
+   * return to — calling it leaves the "Nouveau devis" flow entirely
+   * (parent wires it to navigate back to /quotes). Added because step 1
+   * had no way back at all except the browser/OS back gesture
+   * (client-reported, 2026-11-27). */
+  onBack: () => void
   /** Called after createDraft() succeeds, so the parent can swap the route
    * from /quotes/new to /quotes/:id/edit without remounting the wizard. */
   onCreated: (quoteId: string) => void
@@ -22,7 +28,13 @@ interface QuoteStepClientProps {
  * client (search) or create a new one inline (mini version of the
  * client-creation form, per the master prompt).
  */
-export function QuoteStepClient({ editor, isOnline, onNext, onCreated }: QuoteStepClientProps) {
+export function QuoteStepClient({
+  editor,
+  isOnline,
+  onNext,
+  onBack,
+  onCreated,
+}: QuoteStepClientProps) {
   const { user } = useAuth()
   const [search, setSearch] = React.useState('')
   const [creatingInline, setCreatingInline] = React.useState(false)
@@ -113,6 +125,15 @@ export function QuoteStepClient({ editor, isOnline, onNext, onCreated }: QuoteSt
           Sélectionne un client existant ou saisis un nouveau nom.
         </p>
       </div>
+
+      {/* Visible immediately on landing, unlike the other three steps' own
+      "Retour" (which only show at the bottom, paired with "Continuer") —
+      this step's "Continuer" only appears after a client is selected, so
+      putting the back button here too would have left no way out until
+      then. Mirrors the other steps' label/variant for consistency. */}
+      <Button variant="ghost" onClick={onBack} className="self-start">
+        Retour
+      </Button>
 
       {error ? <InlineError message={error} /> : null}
 
