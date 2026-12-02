@@ -97,16 +97,24 @@ export function AppShell({ children }: { children: ReactNode }) {
       >
         <Sparkles size={22} strokeWidth={2} />
       </motion.button>
-      {/* Bottom padding clears the fixed BottomTabNav on mobile/tablet; left
-      padding clears the fixed SideNavRail on desktop (lg:). Screens that
-      already center their own content in a max-w container are unaffected
-      since this padding only shifts the available box, not the content's own
-      max-width. `<main>` (Step 14.7 item 7 fix): every authenticated screen
-      shares this one shell, so this is the single correct place for the
-      landmark-one-main requirement — a real Lighthouse accessibility finding
-      (2-point deduction, present on all 6 audited key screens) rather than
-      wrapping each of the ~25 individual page components by hand. */}
-      <main className="pb-20 lg:pb-0 lg:pl-56">{children}</main>
+      {/* Bottom padding clears the fixed BottomTabNav AND the floating agent
+      button on mobile/tablet; left padding clears the fixed SideNavRail on
+      desktop (lg:). pb-20 (80px) previously only cleared the tab bar — the
+      agent button above sits at bottom-24 (96px) + h-13 (52px), so its top
+      edge reaches 148px from the viewport bottom, 68px past where content
+      was allowed to render. Real content got covered (client's example:
+      the SIREN field on a client's detail page, and the last row of the
+      Profil menu — client-reported, 2026-11-27, KOV-FIX-003). pb-40 (160px)
+      clears the button's full 148px extent with a small margin. Screens
+      that already center their own content in a max-w container are
+      unaffected since this padding only shifts the available box, not the
+      content's own max-width. `<main>` (Step 14.7 item 7 fix): every
+      authenticated screen shares this one shell, so this is the single
+      correct place for the landmark-one-main requirement — a real
+      Lighthouse accessibility finding (2-point deduction, present on all 6
+      audited key screens) rather than wrapping each of the ~25 individual
+      page components by hand. */}
+      <main className="pb-40 lg:pb-0 lg:pl-56">{children}</main>
     </>
   )
 }
