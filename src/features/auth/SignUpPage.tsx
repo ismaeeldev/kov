@@ -73,7 +73,7 @@ export default function SignUpPage() {
     // pinning it to window.location.origin makes the link always point at
     // wherever the app is actually being used, regardless of dashboard
     // config drift.
-    const { error } = await supabase.auth.signUp({
+    const { data, error } = await supabase.auth.signUp({
       email,
       password,
       options: { emailRedirectTo: `${window.location.origin}/sign-in` },
@@ -90,6 +90,21 @@ export default function SignUpPage() {
             : error.message === 'Failed to fetch' || error.message.includes('fetch')
               ? 'Impossible de joindre le serveur. Vérifie ta connexion internet.'
               : error.message,
+      )
+      return
+    }
+
+    // Supabase's anti-enumeration signal for "this email already has a
+    // confirmed account": a SUCCESSFUL response (no `error`) whose
+    // `identities` array is empty — a real new/unconfirmed signup always has
+    // at least one identity. Without this check, re-signing up with an
+    // already-registered address silently showed "check your email" despite
+    // no email actually being sent (client-reported, 2026-11-27).
+    if (data.user?.identities?.length === 0) {
+      submittingRef.current = false
+      setStatus('error')
+      setErrorMessage(
+        'Un compte existe déjà pour cette adresse — essaie de te connecter ou de réinitialiser ton mot de passe.',
       )
       return
     }
