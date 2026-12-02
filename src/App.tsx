@@ -21,6 +21,7 @@ import ComponentPreview from '@/dev/ComponentPreview'
 // since they're needed on every route regardless of destination.
 const AgentPage = lazy(() => import('@/features/agent/AgentPage'))
 const ForgotPasswordPage = lazy(() => import('@/features/auth/ForgotPasswordPage'))
+const ResetPasswordPage = lazy(() => import('@/features/auth/ResetPasswordPage'))
 const SignInPage = lazy(() => import('@/features/auth/SignInPage'))
 const SignUpPage = lazy(() => import('@/features/auth/SignUpPage'))
 const ClientDetailPage = lazy(() => import('@/features/clients/ClientDetailPage'))
@@ -132,6 +133,15 @@ function App() {
               </GuestOnlyRoute>
             }
           />
+          {/* Deliberately unwrapped — reached from the password-reset email's
+          recovery link, which signs the user in via a one-time token.
+          GuestOnlyRoute would bounce that now-signed-in user straight to
+          /home (making this page unreachable); ProtectedRoute would bounce
+          an onboarding-incomplete user to /onboarding instead of letting
+          them finish resetting their password. The page itself checks
+          useAuth() and shows an "invalid/expired link" state when there's
+          no session at all. */}
+          <Route path="/reset-password" element={<ResetPasswordPage />} />
 
           {/* Onboarding — authenticated, but onboarding-incomplete state. No
         persistent nav shell during onboarding, same as the quote editor's

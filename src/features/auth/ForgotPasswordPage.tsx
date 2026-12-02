@@ -43,7 +43,7 @@ export default function ForgotPasswordPage() {
     setResendSuccess(false)
 
     const { error } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: `${window.location.origin}/sign-in`,
+      redirectTo: `${window.location.origin}/reset-password`,
     })
 
     if (error) {
@@ -123,7 +123,7 @@ export default function ForgotPasswordPage() {
                 setResendSuccess(false)
                 setResendError(null)
                 const { error } = await supabase.auth.resetPasswordForEmail(email, {
-                  redirectTo: `${window.location.origin}/sign-in`,
+                  redirectTo: `${window.location.origin}/reset-password`,
                 })
                 resendingRef.current = false
                 setIsResending(false)
