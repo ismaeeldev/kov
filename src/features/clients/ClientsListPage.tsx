@@ -18,13 +18,46 @@ interface ClientRow {
   status: 'active' | 'archived'
 }
 
+// Civility/entity prefixes to ignore before computing initials — matched
+// case-insensitively with any trailing period stripped. List is the exact
+// one named in the V2 cahier des charges' correctif (KOV-FIX-004).
+const CIVILITY_PREFIXES = new Set([
+  'm',
+  'mme',
+  'mlle',
+  'dr',
+  'me',
+  'société',
+  'societe',
+  'sci',
+  'sarl',
+  'sas',
+])
+
+function isCivilityPrefix(word: string): boolean {
+  return CIVILITY_PREFIXES.has(word.toLowerCase().replace(/\.$/, ''))
+}
+
+/**
+ * Client avatar initials — client-reported bug, 2026-11-27 (KOV-FIX-004):
+ * "M. Thomas Bernard" produced "MT" instead of "TB" because the old
+ * implementation took the first letter of the first TWO words with no
+ * civility filtering at all. Two fixes, both required: (1) ignore civility/
+ * entity prefixes before looking at the name, and (2) take the FIRST and
+ * LAST remaining word, not the first two — "Résidence Les Pins" has no
+ * civility to strip, so "first two words" gives "RL" (Résidence + Les),
+ * which fails the cahier's own acceptance example of "RP". Verified by hand
+ * against all three of the cahier's examples before writing this:
+ * "M. Thomas Bernard" -> TB, "Mme Hélène Rousseau" -> HR,
+ * "Résidence Les Pins" -> RP.
+ */
 function initials(name: string) {
-  return name
-    .split(' ')
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((p) => p[0]?.toUpperCase())
-    .join('')
+  const words = name.split(' ').filter(Boolean).filter((w) => !isCivilityPrefix(w))
+  if (words.length === 0) return ''
+  if (words.length === 1) return words[0][0]?.toUpperCase() ?? ''
+  const first = words[0]
+  const last = words[words.length - 1]
+  return `${first[0]?.toUpperCase() ?? ''}${last[0]?.toUpperCase() ?? ''}`
 }
 
 /**
