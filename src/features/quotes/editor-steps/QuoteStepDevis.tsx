@@ -33,7 +33,13 @@ const emptyLineForm = {
   unit: '',
   quantity: '1',
   unit_price: '',
-  purchase_price: '0',
+  // No silent '0' default — a manually-added line (e.g. labor/main
+  // d'œuvre with no catalog entry) previously defaulted its cost to 0,
+  // which quoteTotals.ts then counted as 100%-margin, inflating the
+  // quote's displayed margin (client-reported, 2026-11-27). Requiring an
+  // explicit value forces the artisan to make a real choice instead of
+  // silently getting a wrong number.
+  purchase_price: '',
 }
 
 /**
@@ -167,6 +173,12 @@ export function QuoteStepDevis({ editor, isOnline, onBack, onNext }: QuoteStepDe
   async function handleAddFreeEntry(e: React.FormEvent) {
     e.preventDefault()
     if (addingLineRef.current) return
+    if (freeEntryForm.purchase_price.trim() === '') {
+      setError(
+        "Le prix d'achat est requis — une ligne sans coût connu fausserait la marge affichée. Indique 0 si le coût est réellement nul.",
+      )
+      return
+    }
     addingLineRef.current = true
     setError(null)
     const result = await editor.addLine({
@@ -406,8 +418,10 @@ export function QuoteStepDevis({ editor, isOnline, onBack, onNext }: QuoteStepDe
             />
             <MoneyInput
               label="Prix d'achat"
+              required
               value={freeEntryForm.purchase_price}
               onChange={(e) => setFreeEntryForm((f) => ({ ...f, purchase_price: e.target.value }))}
+              placeholder="0 si vraiment nul"
             />
           </div>
           <div className="flex gap-2 pt-1">

@@ -19,11 +19,17 @@ export interface PriceItemSeed {
 }
 
 export const PLOMBERIE_CHAUFFAGE_SEED: PriceItemSeed[] = [
-  // Main d'oeuvre
+  // Main d'oeuvre — purchase_price is a rough loaded-hourly-cost basis (not
+  // 0). A labor/service item left at 0 made its full sale price count as
+  // pure margin in quoteTotals.ts, inflating the margin shown to the
+  // artisan on every quote using these lines (client-reported, 2026-11-27,
+  // reproduced with exactly "Main d'oeuvre chauffagiste" from this seed).
+  // These are reasonable starting estimates, not a payroll calculation —
+  // an artisan can and should correct them to their real cost.
   {
     label: "Main d'oeuvre plombier (heure)",
     unit: 'heure',
-    purchase_price: 0,
+    purchase_price: 28,
     sale_price: 55,
     default_vat_rate: 20,
     category: "Main d'oeuvre",
@@ -32,7 +38,7 @@ export const PLOMBERIE_CHAUFFAGE_SEED: PriceItemSeed[] = [
   {
     label: "Main d'oeuvre chauffagiste (heure)",
     unit: 'heure',
-    purchase_price: 0,
+    purchase_price: 30,
     sale_price: 60,
     default_vat_rate: 20,
     category: "Main d'oeuvre",
@@ -41,7 +47,7 @@ export const PLOMBERIE_CHAUFFAGE_SEED: PriceItemSeed[] = [
   {
     label: 'Déplacement / forfait intervention',
     unit: 'forfait',
-    purchase_price: 0,
+    purchase_price: 15,
     sale_price: 45,
     default_vat_rate: 20,
     category: "Main d'oeuvre",
@@ -191,7 +197,7 @@ export const PLOMBERIE_CHAUFFAGE_SEED: PriceItemSeed[] = [
   {
     label: 'Recherche de fuite',
     unit: 'forfait',
-    purchase_price: 0,
+    purchase_price: 40,
     sale_price: 120,
     default_vat_rate: 20,
     category: 'Tuyauterie',
@@ -200,7 +206,7 @@ export const PLOMBERIE_CHAUFFAGE_SEED: PriceItemSeed[] = [
   {
     label: 'Débouchage canalisation',
     unit: 'forfait',
-    purchase_price: 0,
+    purchase_price: 35,
     sale_price: 95,
     default_vat_rate: 20,
     category: 'Tuyauterie',
