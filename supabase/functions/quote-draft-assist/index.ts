@@ -33,7 +33,16 @@ const RATE_LIMIT_MAX_CALLS = 20 // generous but bounded — tune later if needed
 // if you find yourself wanting to add one, stop — that number must come from
 // src/lib/calc/quoteTotals.ts server-side, never from the model.
 const ProposedLineSchema = z.object({
-  catalogue_item_id: z.string().uuid().nullable(),
+  // NOT z.string().uuid() — the tool definition given to the model only
+  // ever asks for `type: ['string', 'null']` (see catalogue_item_id's
+  // description below), never a strict UUID format. A `.uuid()` validator
+  // here rejected the model's ENTIRE response whenever it returned any
+  // non-UUID value for an unmatched line, instead of letting the
+  // sanitization step below (which already handles "not a real catalog id")
+  // null it out and flag needs_clarification. This is exactly KOV-FIX-002
+  // from the V2 cahier des charges (client-reported, still present as of
+  // the 2026-12-02 re-audit).
+  catalogue_item_id: z.string().nullable(),
   matched_label: z.string(),
   suggested_quantity: z.number().nullable(),
   unit: z.string(),
@@ -301,7 +310,13 @@ Deno.serve(withCors(async (req: Request) => {
         description_length: description.length,
         catalogue_size: activeCatalogue?.length ?? 0,
       },
-      output_summary: { error: 'schema_validation_failed' },
+      output_summary: {
+        error: 'schema_validation_failed',
+        zod_issues: parseResult.error.issues.map((i) => ({
+          path: i.path.join('.'),
+          message: i.message,
+        })),
+      },
       model_id: MODEL_ID,
       prompt_version: PROMPT_VERSION,
       duration_ms: Date.now() - startedAt,
