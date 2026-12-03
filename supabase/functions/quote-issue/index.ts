@@ -21,6 +21,10 @@ import { withCors } from '../_shared/cors.ts'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!
 const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
+// Same shared secret already used by agent-plan-expiry-sweep (migration
+// 0013) — reused here rather than a second secret, since both are
+// server-to-server cron calls with the identical trust requirement.
+const CRON_SECRET = Deno.env.get('CRON_SECRET')
 
 // Scope-audit finding (2026-09-26): this file previously had its OWN,
 // independently-hardcoded copy of the VAT legal-mention text, which had
@@ -152,9 +156,57 @@ async function generatePdfBytes(snapshot: Record<string, unknown>): Promise<Uint
   return doc.save()
 }
 
+// Temporary server-side phase timing (2026-12-03) — client-side network
+// timing couldn't distinguish where the client-reported ~12s actually goes
+// inside this function; this logs a per-phase breakdown to the real Deno
+// runtime logs (readable via `supabase logs --remote --service function_edge_runtime`)
+// so the true bottleneck can be identified instead of guessed at. Remove
+// once the real cost is found and fixed.
+function phaseTimer() {
+  let last = Date.now()
+  const marks: Array<[string, number]> = []
+  return {
+    mark(label: string) {
+      const now = Date.now()
+      marks.push([label, now - last])
+      last = now
+    },
+    summary(requestId: string) {
+      console.log(`[quote-issue timing ${requestId}]`, JSON.stringify(Object.fromEntries(marks)))
+    },
+  }
+}
+
 Deno.serve(withCors(async (req: Request) => {
+  const timer = phaseTimer()
+  const requestId = crypto.randomUUID().slice(0, 8)
   if (req.method !== 'POST') {
     return new Response(JSON.stringify({ error: 'Method not allowed' }), { status: 405 })
+  }
+
+  // Keep-warm ping (2026-12-03) — client-reported ~12s latency measured
+  // live as a cold-start cost: every post-redeploy "first call" in testing
+  // landed at 9.3-11.9s, versus 2-4s once warm, almost exactly matching the
+  // original complaint. A real artisan issuing quotes sporadically through
+  // the day almost always hits a cold function, unlike this session's
+  // earlier back-to-back profiling, which only ruled out cold start WITHIN
+  // one test run. This branch lets a scheduled cron job (migration
+  // 0017_quote_issue_warmup_cron.sql, same pg_cron + pg_net + CRON_SECRET
+  // pattern as agent-plan-expiry-sweep) exercise the same module
+  // instantiation (imports, especially pdf-lib) that dominates cold start,
+  // without touching Authorization or the database at all. Checked before
+  // the Authorization requirement below since this call has none.
+  if (req.headers.has('x-cron-secret')) {
+    if (!CRON_SECRET) {
+      return new Response(JSON.stringify({ error: 'CRON_SECRET not configured' }), { status: 500 })
+    }
+    if (req.headers.get('x-cron-secret') !== CRON_SECRET) {
+      return new Response(JSON.stringify({ error: 'Invalid cron secret' }), { status: 401 })
+    }
+    return new Response(JSON.stringify({ pong: true }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
   }
 
   const authHeader = req.headers.get('Authorization')
@@ -184,6 +236,7 @@ Deno.serve(withCors(async (req: Request) => {
   if (userError || !user) {
     return new Response(JSON.stringify({ error: 'Invalid or expired session' }), { status: 401 })
   }
+  timer.mark('auth')
 
   const admin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY)
 
@@ -209,6 +262,7 @@ Deno.serve(withCors(async (req: Request) => {
     { data: quote, error: quoteError },
     { data: business, error: businessError },
     { data: lines, error: linesError },
+    { count: existingVersionCount },
   ] = await Promise.all([
     admin.from('quotes').select('*').eq('id', quoteId).eq('owner_id', user.id).single(),
     admin
@@ -223,7 +277,14 @@ Deno.serve(withCors(async (req: Request) => {
       .select('designation, unit, quantity, unit_price, purchase_price, sort_order')
       .eq('quote_id', quoteId)
       .order('sort_order', { ascending: true }),
+    // Measured (2026-12-03): 205ms on its own, depends only on quoteId —
+    // the same argument as quote/business/lines above. Folded in here
+    // rather than left as its own later step.
+    admin.from('quote_versions').select('id', { count: 'exact', head: true }).eq('quote_id', quoteId),
   ])
+  const versionNumber = (existingVersionCount ?? 0) + 1
+
+  timer.mark('parallel_quote_business_lines_versioncount')
 
   if (quoteError || !quote) {
     return new Response(JSON.stringify({ error: 'Quote not found or not owned by caller' }), {
@@ -246,6 +307,7 @@ Deno.serve(withCors(async (req: Request) => {
     .select('id, name, address, phone, email, siren')
     .eq('id', quote.client_id)
     .single()
+  timer.mark('client_fetch')
   if (clientError || !client) {
     return new Response(JSON.stringify({ error: 'Client introuvable pour ce devis.' }), {
       status: 404,
@@ -332,12 +394,6 @@ Deno.serve(withCors(async (req: Request) => {
   const snapshotJson = JSON.stringify(snapshot)
   const snapshotHash = await sha256Hex(snapshotJson)
 
-  const { count: existingVersionCount } = await admin
-    .from('quote_versions')
-    .select('id', { count: 'exact', head: true })
-    .eq('quote_id', quoteId)
-  const versionNumber = (existingVersionCount ?? 0) + 1
-
   // Generate the PDF from the snapshot BEFORE inserting anything else, so a
   // PDF-generation failure never leaves a half-issued quote_versions row
   // with no corresponding document.
@@ -352,11 +408,13 @@ Deno.serve(withCors(async (req: Request) => {
       },
     )
   }
+  timer.mark('pdf_generation')
 
   const storagePath = `${user.id}/quote_pdf/${quoteId}-v${versionNumber}.pdf`
   const { error: uploadError } = await admin.storage
     .from('documents')
     .upload(storagePath, pdfBytes, { contentType: 'application/pdf', upsert: false })
+  timer.mark('storage_upload')
   if (uploadError) {
     return new Response(
       JSON.stringify({ error: 'Échec du stockage du PDF: ' + uploadError.message }),
@@ -379,6 +437,7 @@ Deno.serve(withCors(async (req: Request) => {
     })
     .select('id')
     .single()
+  timer.mark('document_insert')
   if (documentError || !documentRow) {
     return new Response(
       JSON.stringify({ error: 'Échec de l’enregistrement du document: ' + documentError?.message }),
@@ -399,6 +458,7 @@ Deno.serve(withCors(async (req: Request) => {
     })
     .select('id')
     .single()
+  timer.mark('version_insert')
   if (versionError || !versionRow) {
     return new Response(
       JSON.stringify({
@@ -408,31 +468,39 @@ Deno.serve(withCors(async (req: Request) => {
     )
   }
 
-  const { error: updateError } = await admin
-    .from('quotes')
-    .update({
-      status: 'issued',
-      current_version_id: versionRow.id,
-      issued_at: issuedAt,
-      subtotal_ht: totals.subtotal_ht,
-      total_ttc: totals.total_ttc,
-      projected_margin_pct: totals.projected_margin_pct,
-    })
-    .eq('id', quoteId)
+  // Measured (2026-12-03): ~210ms + ~200ms run sequentially. Safe to run
+  // concurrently — quote_event_insert never depended on quote_update's
+  // result (both only need versionRow.id, already known), and its failure
+  // was ALREADY treated as non-fatal (logged, not returned as an error) —
+  // no error-priority ordering is lost by running them together.
+  const [{ error: updateError }, { error: eventError }] = await Promise.all([
+    admin
+      .from('quotes')
+      .update({
+        status: 'issued',
+        current_version_id: versionRow.id,
+        issued_at: issuedAt,
+        subtotal_ht: totals.subtotal_ht,
+        total_ttc: totals.total_ttc,
+        projected_margin_pct: totals.projected_margin_pct,
+      })
+      .eq('id', quoteId),
+    admin.from('quote_events').insert({
+      quote_id: quoteId,
+      owner_id: user.id,
+      quote_version_id: versionRow.id,
+      event_type: 'issued',
+      actor: 'owner',
+    }),
+  ])
+  timer.mark('quote_update_and_event_insert')
+  timer.summary(requestId)
   if (updateError) {
     return new Response(
       JSON.stringify({ error: 'Échec de la mise à jour du devis: ' + updateError.message }),
       { status: 500 },
     )
   }
-
-  const { error: eventError } = await admin.from('quote_events').insert({
-    quote_id: quoteId,
-    owner_id: user.id,
-    quote_version_id: versionRow.id,
-    event_type: 'issued',
-    actor: 'owner',
-  })
   if (eventError) {
     // Non-fatal — the quote is genuinely issued at this point; a missing
     // journal event is a secondary concern, not worth failing the whole
@@ -448,6 +516,7 @@ Deno.serve(withCors(async (req: Request) => {
       versionId: versionRow.id,
       documentId: documentRow.id,
       snapshotHash,
+      _debugRequestId: requestId,
     }),
     { status: 200, headers: { 'Content-Type': 'application/json' } },
   )
