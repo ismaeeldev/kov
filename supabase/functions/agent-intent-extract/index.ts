@@ -53,6 +53,17 @@ const MatchedEntitySchema = z.object({
   name_as_understood: z.string().nullable(),
 })
 
+// Quote resolution doesn't use this schema or fuzzyMatchName — unlike a
+// client or project, a quote has no name an artisan would naturally say out
+// loud ("Bernard a accepté le devis" names the CLIENT, not a quote
+// reference). Once matched_client resolves to a real id, the relevant quote
+// is found deterministically by status, scoped to that client — see
+// resolveRelevantQuote() below. (Step 8 of docs/10_ClientReviewV2_Dec2026.md
+// — client-reported, 2026-11-27: "relance mes devis en attente" and
+// "Bernard a accepté le devis, fais la facture d'acompte" both failed
+// because no code path looked up a quote at all, not because an existing
+// lookup had a bug.)
+
 const FallbackSuggestionSchema = z.object({
   label: z.string(),
   intent: z.string(),
@@ -145,6 +156,55 @@ Règles strictes :
 interface IntentExtractRequestBody {
   utterance?: string
   time_of_day?: 'morning' | 'evening'
+}
+
+interface ResolvedQuote {
+  id: string | null
+  reference: string | null
+  status: string | null
+}
+
+const UNRESOLVED_QUOTE: ResolvedQuote = { id: null, reference: null, status: null }
+
+// Only intents where a specific quote is actually relevant to the action —
+// not every intent needs one. 'relance': the client's most recent ISSUED
+// (awaiting response) quote. 'acompte': the client's most recent ACCEPTED
+// quote (the one a deposit invoice would be raised against). Scope note:
+// this does not yet check whether an accepted quote has already been fully
+// invoiced — a real simplification, not an oversight; add that check
+// (join against invoices) before relying on this for anything beyond
+// surfacing the plan's target quote to the artisan for confirmation.
+function statusFilterForIntent(detectedIntent: string | null): string | null {
+  if (detectedIntent === 'relance') return 'issued'
+  if (detectedIntent === 'acompte') return 'accepted'
+  return null
+}
+
+/** Deterministic, NOT a fuzzy-name match — a quote has no name an artisan
+ * would say aloud. Only resolves once a real client id is already known
+ * (from fuzzyMatchName on matched_client), scoped to that one client, by
+ * status relevant to the detected intent. Never guesses across clients. */
+async function resolveRelevantQuote(
+  admin: ReturnType<typeof createClient>,
+  ownerId: string,
+  clientId: string | null,
+  detectedIntent: string | null,
+): Promise<ResolvedQuote> {
+  if (!clientId) return UNRESOLVED_QUOTE
+  const statusFilter = statusFilterForIntent(detectedIntent)
+  if (!statusFilter) return UNRESOLVED_QUOTE
+
+  const { data } = await admin
+    .from('quotes')
+    .select('id, reference, status')
+    .eq('owner_id', ownerId)
+    .eq('client_id', clientId)
+    .eq('status', statusFilter)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+
+  return data ? { id: data.id, reference: data.reference, status: data.status } : UNRESOLVED_QUOTE
 }
 
 async function logRun(
@@ -413,6 +473,12 @@ Deno.serve(withCors(async (req: Request) => {
     modelOutput.matched_project.name_as_understood,
     projectCandidates,
   )
+  const matchedQuote = await resolveRelevantQuote(
+    admin,
+    user.id,
+    matchedClient.id,
+    modelOutput.detected_intent,
+  )
 
   // Server-side confidence gate — re-derived deterministically, never trusts
   // any needs_disambiguation flag from the model (the model isn't even asked
@@ -436,6 +502,7 @@ Deno.serve(withCors(async (req: Request) => {
     second_best_confidence: modelOutput.second_best_confidence,
     matched_client: matchedClient,
     matched_project: matchedProject,
+    matched_quote: matchedQuote,
     needs_disambiguation: needsDisambiguation,
     fallback_suggestions: needsDisambiguation ? fallbackSuggestions : [],
   }
@@ -447,6 +514,7 @@ Deno.serve(withCors(async (req: Request) => {
       needs_disambiguation: sanitizedOutput.needs_disambiguation,
       matched_client_confidence: matchedClient.match_confidence,
       matched_project_confidence: matchedProject.match_confidence,
+      matched_quote_id: matchedQuote.id,
     },
     status: 'completed',
     durationMs: Date.now() - startedAt,
