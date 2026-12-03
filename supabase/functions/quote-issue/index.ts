@@ -68,7 +68,12 @@ async function generatePdfBytes(snapshot: Record<string, unknown>): Promise<Uint
 
   page.drawText(`Devis ${snapshot.reference}`, { x: left, y, size: 14, font: boldFont })
   y -= 18
-  page.drawText(`Émis le ${snapshot.issued_at}`, { x: left, y, size: 9, font })
+  // Display-formatted per docs convention (matches IssuedQuoteView.tsx's
+  // `toLocaleDateString('fr-FR')`) — snapshot.issued_at itself stays a raw
+  // ISO string everywhere else (DB columns, quote_versions snapshot JSON),
+  // this is purely a render-time format for the printed PDF.
+  const issuedAtDisplay = new Date(snapshot.issued_at as string).toLocaleDateString('fr-FR')
+  page.drawText(`Émis le ${issuedAtDisplay}`, { x: left, y, size: 9, font })
   y -= 24
 
   page.drawText(`Client : ${client.name ?? ''}`, { x: left, y, size: 11, font })

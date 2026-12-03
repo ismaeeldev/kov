@@ -73,6 +73,18 @@ After that, steps are ordered by: blocking > visible-to-every-user > correctness
 > 1. **The exact scenario the client reproduced:** from the price library, add the seeded catalog item "Main d'œuvre chauffagiste (heure)" (not a manually-typed line) to a quote. Confirm its `purchase_price` is no longer 0 once Step 5's catalog fix ships, and that the quote's margin % is no longer inflated by this line counting as 100%-margin.
 > 2. **The free-entry form path:** manually add a new line (e.g. "Main d'œuvre, 1 heure, 60€") with no purchase price typed in. Confirm the quote's margin display does NOT silently count that line's full sale price as profit — either by requiring a cost input before it affects margin, or by excluding it and showing a clear "n lignes sans prix d'achat" notice.
 
+**Update — free-entry path fixed and live-verified (native browser validation blocks a blank cost input before submit).**
+
+**Update (2026-12-03) — real gap found by deep live audit: the seed-data fix never reached existing accounts, including the client's own.** `seedData.ts` only runs once, at onboarding (`OnboardingPage.tsx`). Accounts created before the corrected `purchase_price` values landed still had `purchase_price=0` baked into their already-seeded `price_items` rows — a read-only production check found exactly 4 affected accounts, including `said.chiki0602@gmail.com`, the exact account the client used in their own Recette test report. Live-reproduced: adding "Main d'œuvre chauffagiste (heure)" from the catalog still showed "Marge unitaire 100.0%" on that account, right up until this fix.
+
+**Fix:** migration `0018_price_items_margin_backfill.sql` — a one-time, narrowly-scoped backfill. Matches only `WHERE label = <exact seeded label> AND purchase_price = 0`, so it only touches rows still at the known-broken exact value; never touches a row an artisan has already corrected themselves (even to a different value), and never touches a different trade's seed (none exist yet) or a manually-created price_items row with a coincidentally matching label. Applied to production and verified directly: a read-only re-query after the backfill shows zero remaining `purchase_price=0` rows among the 6 seeded labor/service labels, across all previously-affected accounts including the client's own.
+
+**Live UI + PDF verification, 2 distinct cases:**
+1. Catalog path, on a previously-affected account: added "Main d'œuvre chauffagiste (heure)" from the Bibliothèque picker → "Marge unitaire 50.0 %" (60 sale − 30 purchase, correct), confirmed again in the resulting downloaded PDF.
+2. Free-entry path (non-regression check): manually added a line at 200€ sale / 80€ purchase → "Marge unitaire 60.0 %" (correct), confirmed in its own downloaded PDF.
+
+Both quotes were actually issued through the live UI, their PDFs downloaded and read directly (not just "a download link appeared") — totals, VAT, and margin all correct in both. Honest status: Step 5 is now fully fixed and verified end-to-end, including the backfill for pre-existing accounts, which closes the gap that would otherwise have let the client reproduce the original bug on a re-test.
+
 ---
 
 ## Step 6 — Decide and fix per-line vs per-quote VAT
@@ -148,6 +160,18 @@ Did not separately re-run the negative case (asking about a client that doesn't 
 
 ---
 
+## Addendum (2026-12-03) — quote PDF printed a raw timestamp instead of a formatted date
+
+**Found by a deep live audit**, not from either client PDF: the client's own Recette test report explicitly states *"Le PDF du devis n'a pas été téléchargé ni relu"* (the quote PDF was never downloaded or read back) — which is exactly why this had gone unnoticed. `quote-issue/index.ts:71` printed `Émis le ${snapshot.issued_at}` directly — the raw ISO string (e.g. "Émis le 2026-12-03T17:01:14.146Z") — instead of a formatted date, inconsistent with `IssuedQuoteView.tsx:314`'s own on-screen rendering of the same field (`toLocaleDateString('fr-FR')`). Cosmetic only — every other field in the PDF (totals, VAT, client, lines) was already correct — but unprofessional on a client-facing document.
+
+**Fix:** format at render time only (`new Date(snapshot.issued_at).toLocaleDateString('fr-FR')`), mirroring the existing UI convention exactly. The stored value (`quotes.issued_at`, the `quote_versions` snapshot JSON) is untouched — still a raw ISO timestamp everywhere else, as it should be for a machine-readable field.
+
+**Live-verified, 2 distinct issued quotes, PDFs actually downloaded and read (not just "a download link appeared"):**
+1. Catalog-sourced line → PDF shows "Émis le 03/12/2026" (today's date, correctly formatted).
+2. Free-entry line → same PDF, same correct date format, confirming no regression across both quote-creation paths.
+
+---
+
 ## Step 9 — Add back navigation to quote step 1 on mobile
 
 **Confirmed:** The Recette report notes "pas de bouton retour ni de menu à l'étape 1" (no back button or menu at step 1) on the quote-creation screen on mobile. `src/features/quotes/editor-steps/QuoteStepClient.tsx` (step 1 — client selection) has no `onBack` prop and no back-navigation UI at all — it's the one outlier of the four quote-editor steps: `QuoteStepDevis.tsx` (step 2), `QuoteStepTravaux.tsx` (step 3), and `QuoteStepEnvoyer.tsx` (step 4) all accept and render `onBack`. A user who opens "Nouveau devis" and wants to cancel out at step 1 has no way back except the browser/OS back gesture.
@@ -220,6 +244,8 @@ These come from KOV-CDC-F-002 §3/§4 and were independently re-verified against
 
 **Test prompt (theme default only, if this one is actioned):**
 > Sign up a brand-new account (no saved preference anywhere) and open the app on a fresh browser profile/incognito window. Confirm it renders in light mode (cream background, white cards, dark text) by default, not dark. If a toggle gets built as part of this work: confirm switching to dark mode works and the preference persists across a reload. If the toggle is explicitly deferred: confirm that decision is written down somewhere visible (e.g. this doc or a follow-up ticket) rather than silently left half-done, since shipping only the default flip without the toggle leaves KOV-FR-023 still not fully met.
+
+**Documentation correction (2026-12-03) — the theme-default flip above is already shipped, this doc just hadn't been updated.** Commit `1ccb6a9` ("Default to light mode per KOV-FR-023") already flipped the bare-`:root` binding; live-confirmed a fresh page renders light by default. No toggle UI exists yet — that remains exactly as correctly deferred above. The other three items (home verbs, agent suggestions, quote shortcuts) are unchanged and still correctly deferred to Phase 2.
 
 ---
 
