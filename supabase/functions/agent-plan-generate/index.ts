@@ -107,6 +107,7 @@ Règles strictes :
 - Pour toute étape de type send_message, message_text est OBLIGATOIRE et doit être le texte COMPLET et FINAL, jamais un résumé ou un placeholder — ce texte sera montré et potentiellement envoyé tel quel.
 - Chaque étape doit avoir removable=true, sauf cas rare où elle est purement interne sans aucun effet externe.
 - N'invente JAMAIS de fait, de montant, de date ou de nom qui ne figure pas dans les informations fournies (relevant_records).
+- Si relevant_records.matched_quote n'est pas null, c'est le devis du client pertinent pour cette demande (ex. une relance sur un devis émis, ou l'acompte à facturer sur un devis accepté) — réfère-toi à sa référence et son statut dans le plan plutôt que de répondre qu'aucun devis n'existe. Son total_ttc peut être cité tel quel ; ne calcule et n'arrondis jamais un nouveau montant à partir de lui (par ex. ne fixe pas toi-même "30% de ce total") — la création réelle d'une facture reste un geste séparé de l'artisan dans l'application, jamais une étape de ce plan.
 - Ne fixe JAMAIS un prix, un total ou une marge — utilise uniquement les montants déjà fournis dans relevant_records.
 - Tu ne déclenches RIEN toi-même — tu proposes uniquement un plan que l'artisan validera ou non.
 - Réponds UNIQUEMENT en appelant l'outil ${TOOL_NAME} avec les arguments structurés JSON demandés par son schéma — jamais de texte libre, et surtout jamais de balises de type XML/markup (par ex. <steps>, <step_id>, </plan_summary>) à l'intérieur des valeurs des champs. plan_summary et chaque message_text/description doivent être du texte brut uniquement, sans aucune balise.
@@ -117,6 +118,7 @@ interface PlanGenerateRequestBody {
   detected_intent?: string
   matched_client_id?: string
   matched_project_id?: string | null
+  matched_quote_id?: string | null
   ai_run_id?: string // the agent_intent ai_runs row this plan follows, for audit linkage
   source_utterance?: string
 }
@@ -148,6 +150,7 @@ Deno.serve(withCors(async (req: Request) => {
     )
   }
   const matchedProjectId = body.matched_project_id ?? null
+  const matchedQuoteId = body.matched_quote_id ?? null
 
   const callerClient = createClient(SUPABASE_URL, Deno.env.get('SUPABASE_ANON_KEY')!, {
     global: { headers: { Authorization: authHeader } },
@@ -205,6 +208,31 @@ Deno.serve(withCors(async (req: Request) => {
     project = projectData ?? null
   }
 
+  // Same ownership-verification pattern as `project` above — never trust a
+  // client-supplied id without re-checking it belongs to this owner, even
+  // though it came from agent-intent-extract's own (also owner-scoped)
+  // resolution. Read-only context: quote totals are surfaced for the model
+  // to REFERENCE in a plan step's description, never to compute a new
+  // figure from — the "ne fixe jamais un prix, un total ou une marge" rule
+  // in the system prompt still applies; any real invoicing action still
+  // goes through the actual invoice-creation flow (InvoiceCreateModal),
+  // never generated here. (Step 8 of docs/10_ClientReviewV2_Dec2026.md —
+  // live-verified gap, 2026-12-03: agent-intent-extract already resolved a
+  // real matched_quote for "relance les devis en attente de TEST Step1",
+  // but this function had no way to receive or use it, so the plan it
+  // generated incorrectly said no pending quote existed.)
+  let quote: { id: string; reference: string; status: string; total_ttc: number | null } | null =
+    null
+  if (matchedQuoteId) {
+    const { data: quoteData } = await admin
+      .from('quotes')
+      .select('id, reference, status, total_ttc')
+      .eq('id', matchedQuoteId)
+      .eq('owner_id', user.id)
+      .single()
+    quote = quoteData ?? null
+  }
+
   // Minimized/scoped relevant_records — this owner's own data only, bounded.
   const { data: openInvoice } = await admin
     .from('invoices')
@@ -229,6 +257,7 @@ Deno.serve(withCors(async (req: Request) => {
     recent_journal_entries: recentJournalEntries ?? [],
     project_summary: project,
     client: { id: client.id, name: client.name, phone: client.phone, email: client.email },
+    matched_quote: quote,
   }
 
   // Deterministic idempotency key (2026-10-04 stability fix) — previously
@@ -277,6 +306,7 @@ Deno.serve(withCors(async (req: Request) => {
     detected_intent: detectedIntent,
     has_project: project !== null,
     has_open_invoice: openInvoice !== null,
+    has_matched_quote: quote !== null,
   }
 
   let anthropicResponse: Response
@@ -302,6 +332,7 @@ Deno.serve(withCors(async (req: Request) => {
               source_utterance: sourceUtterance,
               matched_client_id: matchedClientId,
               matched_project_id: matchedProjectId,
+              matched_quote_id: matchedQuoteId,
               relevant_records: relevantRecords,
             }),
           },

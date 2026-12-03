@@ -32,12 +32,22 @@ interface MatchedEntity {
   match_confidence: number
 }
 
+/** Not a MatchedEntity — a quote has no name an artisan would say aloud, so
+ * it's resolved deterministically server-side, never fuzzy-matched. See
+ * agent-intent-extract/index.ts's resolveRelevantQuote(). */
+interface MatchedQuote {
+  id: string | null
+  reference: string | null
+  status: string | null
+}
+
 interface IntentExtractResult {
   detected_intent: string | null
   intent_confidence: number
   second_best_confidence: number
   matched_client: MatchedEntity
   matched_project: MatchedEntity
+  matched_quote: MatchedQuote
   needs_disambiguation: boolean
   fallback_suggestions: FallbackSuggestion[]
 }
@@ -301,6 +311,7 @@ export default function AgentPage() {
             detected_intent: result.detected_intent,
             matched_client_id: result.matched_client.id,
             matched_project_id: result.matched_project.id,
+            matched_quote_id: result.matched_quote.id,
             source_utterance: utterance,
           },
           signal,
