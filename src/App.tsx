@@ -28,6 +28,7 @@ const ClientDetailPage = lazy(() => import('@/features/clients/ClientDetailPage'
 const ClientsListPage = lazy(() => import('@/features/clients/ClientsListPage'))
 const HomePage = lazy(() => import('@/features/home/HomePage'))
 const InvoicingPage = lazy(() => import('@/features/invoicing/InvoicingPage'))
+const InvoiceDetailPage = lazy(() => import('@/features/invoicing/InvoiceDetailPage'))
 const MessagesPage = lazy(() => import('@/features/messages/MessagesPage'))
 const OnboardingPage = lazy(() => import('@/features/onboarding/OnboardingPage'))
 const OrdersPage = lazy(() => import('@/features/orders/OrdersPage'))
@@ -254,6 +255,14 @@ function App() {
               <ShellRoute>
                 <InvoicingPage />
               </ShellRoute>
+            }
+          />
+          <Route
+            path="/invoices/:invoiceId"
+            element={
+              <ProtectedRoute>
+                <InvoiceDetailPage />
+              </ProtectedRoute>
             }
           />
           <Route

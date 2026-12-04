@@ -130,6 +130,7 @@ export default function AgentPage() {
   const [executionSummary, setExecutionSummary] = React.useState<{
     executedCount: number
     journalCount: number
+    notSupportedCount: number
   } | null>(null)
   // docs/02_ThemeGuideline.md §9.2 "Agent plan-approval sequence" — each
   // executed step's row flashes as it completes, in visible sequence, so the
@@ -439,18 +440,31 @@ export default function AgentPage() {
       })
       const executedCount = result.results.filter((r) => r.executed).length
       const journalCount = result.results.filter((r) => r.journalRowId !== null).length
+      // Client counter-test (2026-12-04): "L'agent annonce « Fait » alors que
+      // rien n'est fait" — a step executePlan.ts now honestly reports as
+      // notSupported must never be folded into "Fait, N actions exécutées,"
+      // and the message must say so explicitly when it happens, per the
+      // same report's own ask ("En cas d'échec, le dire").
+      const notSupportedCount = result.results.filter((r) => r.notSupported).length
       // Hold on the flashing plan-review card until the LAST scheduled flash
       // has genuinely fired — otherwise the summary card would swap in while
       // a flash is still pending, cutting the sequence short.
       await new Promise((resolve) => setTimeout(resolve, lastFlashDelay + 260))
       if (!isMountedRef.current) return
-      setExecutionSummary({ executedCount, journalCount })
+      setExecutionSummary({ executedCount, journalCount, notSupportedCount })
       setStatus('executed')
+      const summaryText =
+        executedCount > 0
+          ? `Fait — ${executedCount} action${executedCount > 1 ? 's' : ''} exécutée${executedCount > 1 ? 's' : ''}.`
+          : 'Aucune action exécutée.'
       setConversation((prev) => [
         ...prev,
         {
           kind: 'agent',
-          text: `Fait — ${executedCount} action${executedCount > 1 ? 's' : ''} exécutée${executedCount > 1 ? 's' : ''}.`,
+          text:
+            notSupportedCount > 0
+              ? `${summaryText} ${notSupportedCount} action${notSupportedCount > 1 ? 's' : ''} non prise${notSupportedCount > 1 ? 's' : ''} en charge pour l'instant — à faire manuellement.`
+              : summaryText,
         },
       ])
     } catch (err) {
@@ -697,14 +711,23 @@ export default function AgentPage() {
               className="rounded-2xl border border-white/40 bg-white/95 p-5 text-noir-900 shadow-modal backdrop-blur-xl"
             >
               <p className="font-serif text-[16px] font-bold text-noir-900">
-                {executionSummary.executedCount} action{executionSummary.executedCount > 1 ? 's' : ''}{' '}
-                exécutée{executionSummary.executedCount > 1 ? 's' : ''}.
+                {executionSummary.executedCount > 0
+                  ? `${executionSummary.executedCount} action${executionSummary.executedCount > 1 ? 's' : ''} exécutée${executionSummary.executedCount > 1 ? 's' : ''}.`
+                  : 'Aucune action exécutée.'}
               </p>
               {executionSummary.journalCount > 0 ? (
                 <p className="mt-1 text-[13px] text-noir-700">
                   {executionSummary.journalCount} entrée
                   {executionSummary.journalCount > 1 ? 's' : ''} ajoutée
                   {executionSummary.journalCount > 1 ? 's' : ''} à la main courante.
+                </p>
+              ) : null}
+              {executionSummary.notSupportedCount > 0 ? (
+                <p className="mt-1 text-[13px] font-bold text-gold-tint-text">
+                  {executionSummary.notSupportedCount} action
+                  {executionSummary.notSupportedCount > 1 ? 's' : ''} non prise
+                  {executionSummary.notSupportedCount > 1 ? 's' : ''} en charge pour l'instant — à
+                  faire manuellement.
                 </p>
               ) : null}
             </motion.div>

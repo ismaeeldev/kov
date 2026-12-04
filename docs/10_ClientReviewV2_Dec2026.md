@@ -85,6 +85,8 @@ After that, steps are ordered by: blocking > visible-to-every-user > correctness
 
 Both quotes were actually issued through the live UI, their PDFs downloaded and read directly (not just "a download link appeared") — totals, VAT, and margin all correct in both. Honest status: Step 5 is now fully fixed and verified end-to-end, including the backfill for pre-existing accounts, which closes the gap that would otherwise have let the client reproduce the original bug on a re-test.
 
+**Clarification (2026-12-04) — the counter-test's "Toujours 53 %" is the frozen quote `DEV-2026-0002`, not a live regression.** The client's counter-test report re-checked margin on quote `DEV-2026-0002`, issued **2026-11-27** — 9 days before the 2026-12-03 backfill migration (`0018_price_items_margin_backfill.sql`). Quote totals/margin are frozen into an immutable `quote_versions.snapshot` at issuance time, by design (this is the same immutability that makes the PDF-selector defect structurally impossible — see Step 7's file-level comment in `quote-issue/index.ts`), so a quote issued before the fix correctly still shows the old, pre-fix margin forever; re-issuing it would not change the original record. Direct DB check confirms the client's own account (`said.chiki0602@gmail.com`) now has the correct, backfilled `purchase_price: 30` live on the catalog item itself — a **new** quote created today correctly shows 50% margin, not 100%. No action needed; this is expected, correct behavior, not a missed fix.
+
 ---
 
 ## Step 6 — Decide and fix per-line vs per-quote VAT
@@ -246,6 +248,43 @@ These come from KOV-CDC-F-002 §3/§4 and were independently re-verified against
 > Sign up a brand-new account (no saved preference anywhere) and open the app on a fresh browser profile/incognito window. Confirm it renders in light mode (cream background, white cards, dark text) by default, not dark. If a toggle gets built as part of this work: confirm switching to dark mode works and the preference persists across a reload. If the toggle is explicitly deferred: confirm that decision is written down somewhere visible (e.g. this doc or a follow-up ticket) rather than silently left half-done, since shipping only the default flip without the toggle leaves KOV-FR-023 still not fully met.
 
 **Documentation correction (2026-12-03) — the theme-default flip above is already shipped, this doc just hadn't been updated.** Commit `1ccb6a9` ("Default to light mode per KOV-FR-023") already flipped the bare-`:root` binding; live-confirmed a fresh page renders light by default. No toggle UI exists yet — that remains exactly as correctly deferred above. The other three items (home verbs, agent suggestions, quote shortcuts) are unchanged and still correctly deferred to Phase 2.
+
+---
+
+## Steps 15-17 — Client's 2026-12-04 counter-test: 3 new blocking bugs, post-quote chain
+
+**Source:** `Kov_Contre_test_4_decembre.pdf`, the client's second live test report, testing the chain for the first time past quote acceptance (chantier → invoice → order). Three new items flagged as blocking for sale ("3 nouveaux défauts bloquants"). All fixed, deployed, and live-verified this pass with real end-to-end tests (not just code review) — each produced a real before/after comparison in production data.
+
+### Step 15 — Agent announces "Fait" while nothing happened
+
+**Confirmed:** `src/features/agent/executePlan.ts`'s `update_status` step type had no backing table/target field and was still unconditionally reported as `executed: true` — the agent's plan schema (`agent-plan-generate/index.ts`) never captures *which* record or *what* field to change, so there was no safe way to auto-apply a real status change. A client-level `log_note` step (no chantier/project attached) silently no-opped (nowhere to write without a `project_id`) while still reporting success. Both exactly match the client's report: "Après mon OUI, la facture est restée « Envoyée »... aucune note n'a été ajoutée."
+
+**Fix:** `executePlan.ts` now reports both cases honestly — `executed: false, notSupported: true` — instead of claiming success. `AgentPage.tsx`'s summary message and card now say "Aucune action exécutée" or explicitly call out "N action(s) non prise(s) en charge pour l'instant — à faire manuellement" rather than folding them into the "Fait" count. Building a real, safely-targeted `update_status` (which record, which field, with ownership/value validation) is its own scoped feature, not attempted here — honesty about the current limit was the fix, not a rushed unsafe auto-apply.
+
+**Verified:** `executePlan.test.ts` updated with explicit assertions per step type (2 new/updated tests), all 125 tests pass.
+
+### Step 16 — Invoices have no number, no detail screen, no PDF, false "Envoyée" status
+
+**Confirmed:** `InvoiceCreateModal.tsx` hardcoded `status: 'sent'` on every invoice at creation — false, since no email/SMS provider exists anywhere in this codebase (same gap `executePlan.ts` already documents). `InvoicingPage.tsx` had no detail route at all — clicking an invoice navigated to `/clients/:id`, the client record, never the invoice itself. No `reference` column existed on `invoices`, and `paid_at`/`status`/`document_id` (present in the schema since migration 0006) were never set by any UI.
+
+**Fix:**
+- Migration `0019_invoices_reference.sql` — added `reference` (FAC-YYYY-NNNN, same scheme as quotes' DEV-YYYY-NNNN), backfilled for the 12 pre-existing production invoices, `unique(owner_id, reference)`.
+- New Edge Function `invoice-issue` — generates a real PDF (business/client/amount/dates/quote cross-reference/late-penalty mention) at creation time, stores it in the existing `documents` bucket (`doc_type: 'invoice_pdf'`, present in the schema since migration 0008, never used until now), links it via `invoices.document_id`.
+- `InvoiceCreateModal.tsx` — invoices now start at `status: 'draft'` (the schema's own default), never `'sent'`; calls `invoice-issue` right after insert and surfaces a real error if PDF/reference generation fails, rather than claiming success regardless.
+- New `InvoiceDetailPage.tsx` (`/invoices/:invoiceId`) — shows the reference, amount, dates, a real "Télécharger le PDF" (signed Storage URL, same pattern as `IssuedQuoteView.tsx`), and the "Marquer payée" action the client explicitly asked for (date/amount/mode, writes the real `paid_at`/`status` columns, logs a journal entry).
+- `InvoicingPage.tsx` — list now navigates to the new detail screen and shows the reference.
+
+**Live-verified end-to-end** (not a code read): issued a real quote → accepted it → created a chantier → created a real invoice through the live UI. Direct DB check shows a real `FAC-2026-0003` reference and non-null `document_id`, `status: 'draft'` (not the old false `'sent'`). Downloaded and read the actual generated PDF — correct reference, dates, amount, quote cross-reference, legal mention. Clicked "Marquer payée," confirmed the detail page updated to "PAYÉE" with a real paid date, confirmed via DB that `paid_at`/`status` were genuinely written.
+
+One caught-and-fixed bug during this verification: an early version of `invoice-issue` tried to re-generate the reference server-side after migration 0019 made the column `NOT NULL`, causing the very first live test to fail with a real `23502` Postgres error ("null value in column reference violates not-null constraint") on the initial insert — caught via a live HTTP-level test (not just code review), fixed by having the reference generated once, client-side, at insert time (mirroring quotes' own `generateReference` exactly), with `invoice-issue` only filling in the PDF/document afterward.
+
+### Step 17 — Orders show fake stock, "Commande transmise" with no supplier
+
+**Confirmed:** `src/features/orders/simulatedStock.ts` is an explicitly-named, deliberately-simulated stock generator (a documented scope decision from an earlier pass — "real supplier integration explicitly out of scope"), but `OrderModal.tsx` showed its output with zero disclosure, and set every new order's status straight to `transmitted_pending` (labeled "Commande transmise" in `OrdersPage.tsx`) with no supplier ever chosen — exactly the client's report: "aucun fournisseur n'est choisi ni connecté." Note: `OrdersPage.tsx` itself (the list screen) was already built correctly — a real `SupplierConnectionModal` writing the real `orders.supplier_name` column, and an honestly-worded "Marquer comme confirmée" action that explicitly says it doesn't contact a real supplier. The gap was narrower than it first looked: only the **creation** step (`OrderModal.tsx`) was missing the gate.
+
+**Fix:** `OrderModal.tsx` now requires picking a supplier (reusing the exact same `SUPPLIERS` list from `SupplierConnectionModal.tsx`, exported rather than duplicated) before an order can be created at all — the submit button stays disabled without one, same gating pattern as the existing delivery-slot requirement. The chosen supplier's name is written to `orders.supplier_name` at insert time, never left null. Added the same honest "Stock et délais simulés à titre indicatif" disclosure `OrdersPage.tsx` already shows, directly above the stock badges in the creation modal, where the client found them undisclosed.
+
+**Live-verified end-to-end:** created a quote with a real supply-type catalog item (a water heater, not a labor-only line, so the order flow actually has something to order), accepted it, created a chantier, opened "Commander." Confirmed the submit button is disabled with no supplier picked. Picked "Point.P," picked a delivery slot, submitted — succeeded, navigated to `/orders`. Direct DB check confirms the new order has `supplier_name: "Point.P"`, compared directly against the earlier, pre-fix order in the same table which still has `supplier_name: null` — a real before/after proof in production data, not just a code read.
 
 ---
 

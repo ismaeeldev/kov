@@ -74,6 +74,18 @@ export interface ExecutedStepResult {
    * journal entries) if the artisan retried after the error (module 12 deep
    * audit, 2026-10-07). */
   error?: string
+  /** Set only for a step type with no real side effect yet (currently
+   * `update_status` and a `log_note` with no projectId) — distinct from
+   * `error` (a genuine attempted write that failed) and from a removed
+   * step's plain `executed: false` (the artisan's own choice). Client
+   * counter-test (2026-12-04): "L'agent annonce « Fait » alors que rien
+   * n'est fait" — `update_status` was previously counted as `executed: true`
+   * with zero backing write (no table/target-field exists yet to safely
+   * apply an arbitrary status change), and a client-level log_note (no
+   * project) silently no-opped while still reporting success. Both now
+   * report `executed: false` with this flag so the UI can say so honestly
+   * instead of claiming "Fait." */
+  notSupported?: boolean
 }
 
 export interface ExecutePlanResult {
@@ -111,6 +123,7 @@ export async function executePlan(
   const results: ExecutedStepResult[] = []
   let anyRemoved = false
   let anySucceeded = false
+  let anyNotSupported = false
   let stoppedOnError = false
 
   for (const step of plan.steps) {
@@ -135,6 +148,7 @@ export async function executePlan(
     // always recorded, both in `results` and in the plan's persisted status.
     try {
       let journalRowId: string | null = null
+      let notSupported = false
 
       if (step.step_type === 'send_message') {
         // The row itself IS the record of the send — see file-level comment.
@@ -161,22 +175,41 @@ export async function executePlan(
             text_content: finalMessageText ?? step.description,
           })
           if (error) throw new Error(error.message)
+        } else {
+          // No projectId (e.g. a client-level note with no chantier
+          // attached) — project_updates has no row to attach to and nothing
+          // else records a bare client note today. Previously silently
+          // no-opped while still reporting `executed: true` (client
+          // counter-test, 2026-12-04: "aucune note n'a été ajoutée à la
+          // fiche client" after an agent said "Fait"). Report honestly
+          // instead of pretending it happened.
+          notSupported = true
         }
-        // log_note has no client-facing effect, so no journal auto-feed here
-        // per §2.3's "for any client-facing step" scoping.
+      } else if (step.step_type === 'create_reminder' || step.step_type === 'update_status') {
+        // No dedicated table exists yet for reminders, and update_status's
+        // target isn't specified narrowly enough by the plan-generate schema
+        // (no invoiceId/quoteId/target field, just free-text description) to
+        // safely apply an arbitrary status change without risking the wrong
+        // record or the wrong value. Previously recorded as `executed: true`
+        // anyway — the exact "Fait" with nothing actually done the client's
+        // counter-test (2026-12-04) reported. Honestly reported as not
+        // supported instead of silently lying about it; building a real,
+        // safely-targeted version of this is its own scoped feature.
+        notSupported = true
       }
-      // create_reminder / update_status: no dedicated table exists yet for
-      // reminders in this schema, and update_status's target isn't specified
-      // narrowly enough by the plan-generate schema to safely auto-apply a
-      // status change without a confirmed target field — both step types are
-      // recorded as executed (their "effect" for now is being visibly checked
-      // off in the plan) but perform no additional side effect beyond that,
-      // consistent with not inventing a data-model change this step doesn't
-      // actually specify.
 
-      const result = { step_id: step.step_id, executed: true, journalRowId }
+      const result = {
+        step_id: step.step_id,
+        executed: !notSupported,
+        journalRowId,
+        ...(notSupported ? { notSupported: true } : {}),
+      }
       results.push(result)
-      anySucceeded = true
+      if (notSupported) {
+        anyNotSupported = true
+      } else {
+        anySucceeded = true
+      }
       onStepExecuted?.(result)
     } catch (err) {
       const result = {
@@ -196,7 +229,7 @@ export async function executePlan(
     ? anySucceeded
       ? 'partially_confirmed'
       : 'proposed'
-    : anyRemoved
+    : anyRemoved || anyNotSupported
       ? 'partially_confirmed'
       : 'confirmed'
 

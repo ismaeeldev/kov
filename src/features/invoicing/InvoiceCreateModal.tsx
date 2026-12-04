@@ -48,6 +48,26 @@ function roundCents(value: number): number {
   return Math.round(value * 100) / 100
 }
 
+/** Mirrors generateReference in src/features/quotes/useQuoteEditor.ts, same
+ * FAC-YYYY-NNNN shape, same owner-scoped-count approach — migration
+ * 0019_invoices_reference.sql made invoices.reference NOT NULL + unique
+ * (owner_id, reference), so it must be set at insert time, not deferred
+ * entirely to invoice-issue (the Edge Function fills in the PDF/document_id
+ * afterward, but can't insert a null reference into a NOT NULL column — a
+ * real bug caught live-testing this fix, not a hypothetical). */
+async function generateInvoiceReference(ownerId: string): Promise<string> {
+  const year = new Date().getFullYear()
+  const { count } = await apiRead((client) =>
+    client
+      .from('invoices')
+      .select('id', { count: 'exact', head: true })
+      .eq('owner_id', ownerId)
+      .gte('created_at', `${year}-01-01`),
+  )
+  const sequence = (count ?? 0) + 1
+  return `FAC-${year}-${String(sequence).padStart(4, '0')}`
+}
+
 function addDays(days: number): string {
   const d = new Date()
   d.setDate(d.getDate() + days)
@@ -143,6 +163,7 @@ export function InvoiceCreateModal({
 
     const issuedAt = new Date().toISOString().slice(0, 10)
     const dueDate = addDays(PAYMENT_TERM_DAYS[paymentTerm])
+    const reference = await generateInvoiceReference(user.id)
 
     let invoice, insertError
     try {
@@ -157,7 +178,15 @@ export function InvoiceCreateModal({
             invoice_type: invoiceType,
             amount_ttc: amount,
             payment_term: paymentTerm,
-            status: 'sent',
+            reference,
+            // 'draft' — the schema's own default — never 'sent' here: no
+            // email/SMS provider exists in this codebase yet, so claiming
+            // "sent" the instant the row is created was simply false (client
+            // counter-test, 2026-12-04). invoice-issue (called right below)
+            // assigns the PDF/document_id and leaves status at 'draft';
+            // only a later real send, or the artisan's own "Marquer payée"
+            // action, should ever move it further.
+            status: 'draft',
             issued_at: issuedAt,
             due_date: dueDate,
           })
@@ -175,6 +204,31 @@ export function InvoiceCreateModal({
       savingRef.current = false
       setStatus('error')
       setError(insertError?.message ?? 'Échec de la création de la facture.')
+      return
+    }
+
+    // Assigns the real reference number and generates/stores the PDF —
+    // mirrors quote-issue's two-step shape (insert row, then issue). A
+    // failure here is surfaced, not swallowed: an invoice with no reference/
+    // PDF is exactly the defect being fixed, so the artisan needs to know if
+    // it didn't complete, not see a falsely-successful "facture créée."
+    try {
+      const { data: issueResult, error: issueError } = await apiWrite((client) =>
+        client.functions.invoke('invoice-issue', { body: { invoiceId: invoice.id } }),
+      )
+      if (issueError || !(issueResult as { success?: boolean } | null)?.success) {
+        savingRef.current = false
+        setStatus('error')
+        setError(
+          (issueResult as { error?: string } | null)?.error ??
+            "La facture a été créée mais son numéro et son PDF n'ont pas pu être générés. Réessaie.",
+        )
+        return
+      }
+    } catch (err) {
+      savingRef.current = false
+      setStatus('error')
+      setError(err instanceof ApiTimeoutError ? err.message : String(err))
       return
     }
 

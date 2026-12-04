@@ -15,8 +15,10 @@ export interface SupplierOption {
 // A representative supplier list for the plumbing-heating trade (module
 // 6.16's own trade-layer separation — this list belongs to the trade layer,
 // not hardcoded into a general-purpose component signature, so a future
-// trade can swap it without touching this modal's logic).
-const SUPPLIERS: SupplierOption[] = [
+// trade can swap it without touching this modal's logic). Exported so
+// OrderModal.tsx's creation-time supplier picker uses the exact same list —
+// never a second, driftable copy.
+export const SUPPLIERS: SupplierOption[] = [
   { id: 'pob', name: 'Point.P' },
   { id: 'cedeo', name: 'Cedeo' },
   { id: 'brossette', name: 'Brossette' },

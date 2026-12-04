@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { Building2 } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { InlineError } from '@/components/ui/InlineError'
 import { Modal } from '@/components/ui/Modal'
@@ -9,6 +10,7 @@ import { useOnlineStatus } from '@/hooks/useOnlineStatus'
 import { apiRead, apiWrite, ApiTimeoutError } from '@/lib/apiClient'
 import { proposeDeliverySlots } from './deliverySlots'
 import { simulateStock } from './simulatedStock'
+import { SUPPLIERS } from './SupplierConnectionModal'
 
 interface SupplyLine {
   price_item_id: string
@@ -41,6 +43,13 @@ export function OrderModal({ projectId, quoteId, onClose, onCreated }: OrderModa
   const [selectedIds, setSelectedIds] = React.useState<Set<string>>(new Set())
   const [deliveryMode, setDeliveryMode] = React.useState<DeliveryMode>('chantier')
   const [selectedSlotDate, setSelectedSlotDate] = React.useState<string | null>(null)
+  // Client counter-test (2026-12-04): "aucun fournisseur n'est choisi ni
+  // connecté" before an order is labeled "Commande transmise." Previously
+  // selectable only AFTER creation (OrdersPage.tsx's SupplierConnectionModal,
+  // which still exists and still works for changing it later) — now also
+  // required HERE, before the order can be created at all, so no order is
+  // ever created with no supplier on record.
+  const [supplierId, setSupplierId] = React.useState<string | null>(null)
   const [status, setStatus] = React.useState<'idle' | 'saving' | 'error'>('idle')
   const [error, setError] = React.useState<string | null>(null)
   // A ref, not a state check — see SatisfactionPage.tsx's doc comment
@@ -121,10 +130,13 @@ export function OrderModal({ projectId, quoteId, onClose, onCreated }: OrderModa
   }
 
   async function handleSubmit() {
-    if (!user || selectedLines.length === 0 || !selectedSlotDate || savingRef.current) return
+    if (!user || selectedLines.length === 0 || !selectedSlotDate || !supplierId || savingRef.current)
+      return
     savingRef.current = true
     setStatus('saving')
     setError(null)
+
+    const supplier = SUPPLIERS.find((s) => s.id === supplierId)
 
     try {
       const { data: order, error: orderError } = await apiWrite((client) =>
@@ -136,6 +148,7 @@ export function OrderModal({ projectId, quoteId, onClose, onCreated }: OrderModa
             delivery_mode: deliveryMode,
             delivery_slot: `[${selectedSlotDate}T08:00:00Z,${selectedSlotDate}T18:00:00Z)`,
             status: 'transmitted_pending',
+            supplier_name: supplier?.name ?? null,
           })
           .select('id')
           .single(),
@@ -211,11 +224,19 @@ export function OrderModal({ projectId, quoteId, onClose, onCreated }: OrderModa
           Aucune fourniture à commander sur ce devis.
         </p>
       ) : (
-        <ul className="flex flex-col gap-2">
-          {lines.map((line) => {
-            const stock = stockByLine.get(line.price_item_id)!
-            const isSelected = selectedIds.has(line.price_item_id)
-            return (
+        <>
+          {/* Honest disclosure matching OrdersPage.tsx's own wording for the
+          same simulated data — client counter-test (2026-12-04) flagged this
+          stock display as appearing real with no disclosure anywhere. */}
+          <p className="rounded-sm bg-recessed p-2.5 text-[11px] text-text-mid">
+            Stock et délais simulés à titre indicatif — aucune connexion fournisseur réelle n'existe
+            encore.
+          </p>
+          <ul className="flex flex-col gap-2">
+            {lines.map((line) => {
+              const stock = stockByLine.get(line.price_item_id)!
+              const isSelected = selectedIds.has(line.price_item_id)
+              return (
               <li
                 key={line.price_item_id}
                 className={`rounded-sm border-[1.5px] p-3 ${
@@ -248,13 +269,37 @@ export function OrderModal({ projectId, quoteId, onClose, onCreated }: OrderModa
                   </div>
                 </label>
               </li>
-            )
-          })}
-        </ul>
+              )
+            })}
+          </ul>
+        </>
       )}
 
       {lines && lines.length > 0 ? (
         <>
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[11px] font-bold tracking-[0.05em] text-text-mid uppercase">
+              Fournisseur
+            </span>
+            <div className="flex flex-col gap-2">
+              {SUPPLIERS.map((supplier) => (
+                <button
+                  key={supplier.id}
+                  type="button"
+                  onClick={() => setSupplierId(supplier.id)}
+                  className={`flex items-center gap-2.5 rounded-sm border-[1.5px] px-3 py-2.5 text-left text-[12px] font-bold outline-none focus-visible:ring-2 focus-visible:ring-brand-500/45 focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${
+                    supplierId === supplier.id
+                      ? 'border-brand-500 bg-brand-700 text-white'
+                      : 'border-divider bg-surface text-text-hi'
+                  }`}
+                >
+                  <Building2 size={14} strokeWidth={2} className="shrink-0" />
+                  {supplier.name}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="flex flex-col gap-1.5">
             <span className="text-[11px] font-bold tracking-[0.05em] text-text-mid uppercase">
               Livraison
@@ -311,7 +356,11 @@ export function OrderModal({ projectId, quoteId, onClose, onCreated }: OrderModa
           variant="primary"
           className="flex-1"
           disabled={
-            selectedLines.length === 0 || !selectedSlotDate || status === 'saving' || !isOnline
+            selectedLines.length === 0 ||
+            !selectedSlotDate ||
+            !supplierId ||
+            status === 'saving' ||
+            !isOnline
           }
           onClick={handleSubmit}
         >

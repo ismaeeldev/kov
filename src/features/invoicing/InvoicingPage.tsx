@@ -14,6 +14,7 @@ type InvoiceStatus = 'draft' | 'sent' | 'paid' | 'overdue' | 'cancelled'
 
 interface InvoiceRow {
   id: string
+  reference: string | null
   invoice_type: 'acompte' | 'situation' | 'solde' | 'totalite'
   amount_ttc: number
   status: InvoiceStatus
@@ -81,7 +82,9 @@ export default function InvoicingPage() {
       const { data, error } = await apiRead((client) =>
         client
           .from('invoices')
-          .select('id, invoice_type, amount_ttc, status, due_date, client_id, client:clients(name)')
+          .select(
+            'id, reference, invoice_type, amount_ttc, status, due_date, client_id, client:clients(name)',
+          )
           .eq('owner_id', user.id)
           .order('issued_at', { ascending: false }),
       )
@@ -203,16 +206,16 @@ export default function InvoicingPage() {
             <li key={invoice.id}>
               <button
                 type="button"
-                onClick={() =>
-                  navigate(invoice.status === 'overdue' ? '/unpaid' : `/clients/${invoice.client_id}`)
-                }
+                onClick={() => navigate(`/invoices/${invoice.id}`)}
                 className="group flex w-full items-center justify-between gap-4 rounded-md border border-divider/70 bg-surface p-4 text-left shadow-raised transition-all hover:border-brand-500/40 hover:bg-surface-hover hover:shadow-raised-hover active:scale-[0.99] outline-none focus-visible:ring-2 focus-visible:ring-brand-500/45 focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
               >
                 <div className="min-w-0 flex-1">
                   <div className="text-[15px] font-extrabold text-text-hi group-hover:text-brand-500 transition-colors">
-                    {invoice.client?.name ?? 'Client'}
+                    {invoice.reference ?? invoice.client?.name ?? 'Facture'}
                   </div>
                   <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[12px] text-text-mid font-medium">
+                    <span className="font-semibold text-text-hi">{invoice.client?.name ?? 'Client'}</span>
+                    <span>·</span>
                     <span className="font-semibold text-text-hi">{INVOICE_TYPE_LABELS[invoice.invoice_type]}</span>
                     <span>·</span>
                     <span>

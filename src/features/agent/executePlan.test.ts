@@ -127,7 +127,11 @@ describe('executePlan', () => {
       ownerId: 'owner-1',
       planId: 'plan-2',
       clientId: 'client-1',
-      projectId: null,
+      // A real projectId — THREE_STEP_PLAN's step-3 is log_note, which needs
+      // one to have a real effect (see executePlan.ts); this test's own
+      // intent is "nothing removed -> confirmed," not the no-project edge
+      // case, which has its own dedicated test below.
+      projectId: 'project-1',
       plan: THREE_STEP_PLAN,
       removedStepIds: new Set(),
       editedMessages: new Map(),
@@ -230,13 +234,65 @@ describe('executePlan', () => {
       editedMessages: new Map(),
     })
 
-    expect(result.results.every((r) => r.executed)).toBe(true)
+    // m1/m2/m3 (send_message x2, log_note with a projectId) have a real
+    // effect and are genuinely executed; m4/m5 (create_reminder/
+    // update_status) have no safely-targetable real effect yet — see
+    // executePlan.ts's comment on why these honestly report `executed:
+    // false, notSupported: true` rather than silently claiming success
+    // (client counter-test, 2026-12-04: "L'agent annonce « Fait » alors que
+    // rien n'est fait").
+    expect(result.results.find((r) => r.step_id === 'm1')?.executed).toBe(true)
+    expect(result.results.find((r) => r.step_id === 'm2')?.executed).toBe(true)
+    expect(result.results.find((r) => r.step_id === 'm3')?.executed).toBe(true)
+    expect(result.results.find((r) => r.step_id === 'm4')).toEqual(
+      expect.objectContaining({ executed: false, notSupported: true }),
+    )
+    expect(result.results.find((r) => r.step_id === 'm5')).toEqual(
+      expect.objectContaining({ executed: false, notSupported: true }),
+    )
 
     const journalInserts = inserts.filter((i) => i.table === 'journal')
     // Exactly 2 — one per send_message step (m1, m3) — never 5 (one per
     // step) and never fewer than 2.
     expect(journalInserts).toHaveLength(2)
     expect(journalInserts.map((i) => i.row.body)).toEqual(['Message client 1', 'Message client 2'])
+  })
+
+  it('reports a client-level log_note (no projectId) as notSupported rather than silently no-opping', async () => {
+    // Client counter-test (2026-12-04): "aucune note n'a été ajoutée à la
+    // fiche client" after the agent said "Fait" — a log_note step with no
+    // project attached has nowhere to write (project_updates requires a
+    // project_id) and previously reported `executed: true` anyway.
+    const { supabase } = createMockSupabase()
+    const plan: PlanSteps = {
+      plan_summary: 'Ajouter une note client sans chantier associé.',
+      steps: [
+        {
+          step_id: 'n1',
+          step_type: 'log_note',
+          removable: true,
+          target_channel: null,
+          recipient: null,
+          message_text: 'Acompte reçu par virement.',
+          description: 'Ajouter une note au dossier client',
+        },
+      ],
+    }
+
+    const result = await executePlan(supabase as never, {
+      ownerId: 'owner-1',
+      planId: 'plan-no-project',
+      clientId: 'client-1',
+      projectId: null,
+      plan,
+      removedStepIds: new Set(),
+      editedMessages: new Map(),
+    })
+
+    expect(result.results[0]).toEqual(
+      expect.objectContaining({ executed: false, notSupported: true }),
+    )
+    expect(result.finalStatus).toBe('partially_confirmed')
   })
 
   it('persists partially_confirmed (not a silently stuck proposed row) when a later step fails after earlier steps already succeeded', async () => {
