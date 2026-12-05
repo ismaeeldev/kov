@@ -1,5 +1,6 @@
 import * as React from 'react'
-import { AlertTriangle, Calendar } from 'lucide-react'
+import { AlertTriangle, Calendar, HardHat } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { InlineError } from '@/components/ui/InlineError'
 import { Skeleton } from '@/components/ui/Skeleton'
@@ -47,6 +48,7 @@ function projectSpansDay(project: PlanningProject, day: string): boolean {
  */
 export default function PlanningPage() {
   const { user } = useAuth()
+  const navigate = useNavigate()
   const { profile } = useOwnerRecord()
   const [projects, setProjects] = React.useState<PlanningProject[] | null>(null)
   const [employees, setEmployees] = React.useState<EmployeeRow[] | null>(null)
@@ -54,6 +56,18 @@ export default function PlanningPage() {
   const [activeConflict, setActiveConflict] = React.useState<PlanningConflict | null>(null)
   const [journalWarning, setJournalWarning] = React.useState<string | null>(null)
   const fetchedFor = React.useRef<string | null>(null)
+  // Regression found by audit (2026-12-05): the Home page's "Chantiers
+  // actifs" tile (added in the previous fix round) links here, but this
+  // page's week-scoped `projects` query above excludes anything without a
+  // start_date set or outside the current week — real for a solo account's
+  // actual chantiers. A solo artisan never sees the full team calendar
+  // (see the isSolo branch below), but they still need a real way to land
+  // on their active chantiers from that tile. Fetched separately, only in
+  // solo mode, with NO week/date scoping — every non-closed project, same
+  // definition HomePage.tsx's own count already uses.
+  const [soloProjects, setSoloProjects] = React.useState<
+    { id: string; name: string; status: string; client: { name: string } | null }[] | null
+  >(null)
 
   const { start, end } = React.useMemo(() => currentWeekBounds(), [])
   const days = React.useMemo(() => weekDays(start), [start])
@@ -95,6 +109,25 @@ export default function PlanningPage() {
     fetchedFor.current = `${user.id}:${start}`
     load()
   }, [user, start, load])
+
+  const isSolo = profile?.team_mode === 'solo'
+  const soloFetchedFor = React.useRef<string | null>(null)
+  React.useEffect(() => {
+    if (!user || !isSolo || soloFetchedFor.current === user.id) return
+    soloFetchedFor.current = user.id
+    apiRead((client) =>
+      client
+        .from('projects')
+        .select('id, name, status, client:clients(name)')
+        .eq('owner_id', user.id)
+        .neq('status', 'closed')
+        .order('created_at', { ascending: false }),
+    ).then(({ data }) => {
+      setSoloProjects(
+        (data as unknown as { id: string; name: string; status: string; client: { name: string } | null }[]) ?? [],
+      )
+    })
+  }, [user, isSolo])
 
   // Hook must be called unconditionally (before any early return) to satisfy
   // the Rules of Hooks.
@@ -154,22 +187,44 @@ export default function PlanningPage() {
   const conflicts = detectPlanningConflicts(projects)
   const conflictedIds = conflictedProjectIds(conflicts)
 
-  const isSolo = profile?.team_mode === 'solo'
-
   if (isSolo) {
     return (
       <div className="mx-auto flex min-h-screen max-w-2xl lg:max-w-[1200px] flex-col p-6">
         <div className="mb-6">
-          <h1 className="font-serif text-[24px] font-black tracking-tight text-text-hi">Planning Hebdomadaire</h1>
+          <h1 className="font-serif text-[24px] font-black tracking-tight text-text-hi">Chantiers</h1>
           <p className="mt-0.5 text-[13px] text-text-mid">
-            Visualisation des affectations et chantiers de la semaine.
+            Le planning d'équipe n'est pas utile en solo — voici tes chantiers en cours.
           </p>
         </div>
-        <EmptyState
-          icon={<Calendar size={40} strokeWidth={1.5} />}
-          heading="Le planning d'équipe n'est pas utile en solo"
-          description="Passe en mode équipe dans les réglages de l'entreprise pour suivre plusieurs chantiers et employés en parallèle."
-        />
+        {soloProjects === null ? (
+          <Skeleton className="h-16 w-full" count={3} />
+        ) : soloProjects.length === 0 ? (
+          <EmptyState
+            icon={<Calendar size={40} strokeWidth={1.5} />}
+            heading="Aucun chantier en cours"
+            description="Tes chantiers actifs (issus d'un devis accepté) apparaîtront ici."
+          />
+        ) : (
+          <ul className="flex flex-col gap-2.5">
+            {soloProjects.map((p) => (
+              <li key={p.id}>
+                <button
+                  type="button"
+                  onClick={() => navigate(`/projects/${p.id}`)}
+                  className="group flex w-full items-center gap-3 rounded-md border border-divider/70 bg-surface p-4 text-left shadow-raised transition-all hover:border-brand-500/40 hover:bg-surface-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-500/45 focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+                >
+                  <HardHat size={18} strokeWidth={1.75} className="shrink-0 text-text-mid" />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[14px] font-extrabold text-text-hi group-hover:text-brand-500">
+                      {p.name}
+                    </div>
+                    <div className="text-[12px] text-text-mid">{p.client?.name ?? 'Client'}</div>
+                  </div>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     )
   }

@@ -27,10 +27,21 @@ function buildSmsText(clientName: string, progressPct: number | null, summaryTex
 
 /**
  * mo-confirm-envoi — docs/03_MasterPrompts.md §13.2 item 3,
- * docs/04_ApplicationFlow.md §3.8. Preview of the exact summary SMS text,
- * explicit confirm/cancel via SendGuardBanner. On confirm: sets
- * project_updates.sent_to_client=true + client_sms_sent_at, auto-feeds the
- * client's journal (entry_type='rapport', direction='outbound').
+ * docs/04_ApplicationFlow.md §3.8. Preview of the exact summary text,
+ * explicit confirm/cancel via SendGuardBanner.
+ *
+ * Audit fix (2026-12-05): this previously set project_updates.sent_to_client
+ * =true + client_sms_sent_at=now on confirm, and the UI copy ("SMS qui sera
+ * envoyé," button "Envoyer") plus this comment claimed a real SMS was sent —
+ * no SMS provider call exists anywhere in this function or reachable from
+ * it (same fact established for invoices/dunning/agent execution across
+ * this codebase). sent_to_client still gets set true on confirm — it
+ * genuinely records that the artisan confirmed sharing this report with the
+ * client (by reading it aloud, texting it manually, etc.), which is a real,
+ * meaningful fact distinct from an unconfirmed draft report — but
+ * client_sms_sent_at is left null, since no SMS timestamp genuinely exists;
+ * ReportViewModal.tsx's label was corrected to match ("Partagé avec le
+ * client," not "Envoyé," and no longer shows a fabricated send time).
  */
 export function ConfirmSendReportModal({
   updateId,
@@ -60,13 +71,13 @@ export function ConfirmSendReportModal({
     setStatus('sending')
     setError(null)
 
-    const now = new Date().toISOString()
     try {
+      // sent_to_client=true genuinely records the artisan's confirmation
+      // that this was shared with the client — client_sms_sent_at stays
+      // null, since no real SMS send (and therefore no real send timestamp)
+      // exists. See the file-level comment above.
       const { error: updateError } = await apiWrite((client) =>
-        client
-          .from('project_updates')
-          .update({ sent_to_client: true, client_sms_sent_at: now })
-          .eq('id', updateId),
+        client.from('project_updates').update({ sent_to_client: true }).eq('id', updateId),
       )
 
       if (updateError) {
@@ -76,6 +87,7 @@ export function ConfirmSendReportModal({
         return
       }
 
+      const now = new Date().toISOString()
       let journalWarning: string | undefined
       try {
         const { error: journalError } = await apiWrite((client) =>
@@ -84,28 +96,29 @@ export function ConfirmSendReportModal({
             client_id: clientId,
             entry_type: 'rapport',
             direction: 'outbound',
-            title: 'Rapport de chantier envoyé',
+            title: 'Rapport de chantier partagé avec le client',
             body: smsText,
             related_project_id: projectId,
             occurred_at: now,
           }),
         )
         if (journalError) {
-          // Non-fatal — the report itself is genuinely sent; a missing
-          // journal entry is a secondary concern. Still surfaced to the
-          // caller (see onSent's doc comment) rather than only
-          // console-logged, per the 2026-09-26 scope audit finding.
-          console.error('Failed to auto-feed journal on report send:', journalError.message)
+          // Non-fatal — the journal entry is a secondary record; the
+          // artisan's own confirmation here is already recorded by this
+          // modal having been confirmed. Still surfaced to the caller (see
+          // onSent's doc comment) rather than only console-logged, per the
+          // 2026-09-26 scope audit finding.
+          console.error('Failed to auto-feed journal on report confirmation:', journalError.message)
           journalWarning =
-            "Le rapport a bien été envoyé, mais il n'a pas pu être ajouté à la main courante."
+            "Le rapport a bien été enregistré, mais il n'a pas pu être ajouté à la main courante."
         }
       } catch (err) {
         console.error(
-          'Failed to auto-feed journal on report send:',
+          'Failed to auto-feed journal on report confirmation:',
           err instanceof ApiTimeoutError ? err.message : err,
         )
         journalWarning =
-          "Le rapport a bien été envoyé, mais il n'a pas pu être ajouté à la main courante."
+          "Le rapport a bien été enregistré, mais il n'a pas pu être ajouté à la main courante."
       }
 
       sendingRef.current = false
@@ -129,7 +142,7 @@ export function ConfirmSendReportModal({
 
       <div className="rounded-sm bg-recessed p-3">
         <p className="mb-1 text-[11px] font-bold tracking-[0.05em] text-text-mid uppercase">
-          SMS qui sera envoyé
+          Message à transmettre au client
         </p>
         <p className="text-[13px] leading-[1.5] text-text-hi">{smsText}</p>
       </div>
@@ -137,7 +150,8 @@ export function ConfirmSendReportModal({
       {status === 'error' && error ? <InlineError message={error} /> : null}
 
       <SendGuardBanner
-        confirmLabel={status === 'sending' ? 'Envoi...' : 'Envoyer'}
+        message="Aucun SMS n'est envoyé automatiquement — copie ou lis ce message au client toi-même"
+        confirmLabel={status === 'sending' ? 'Enregistrement...' : 'Confirmer'}
         onConfirm={handleConfirm}
         onCancel={onClose}
         confirmDisabled={status === 'sending' || !isOnline}

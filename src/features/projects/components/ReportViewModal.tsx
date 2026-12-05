@@ -17,8 +17,14 @@ interface ReportViewModalProps {
 
 /**
  * mo-rapport-vue — docs/03_MasterPrompts.md §13.2 item 5,
- * docs/04_ApplicationFlow.md §3.7. Read-only view of a past report and, if
- * sent, the exact SMS text that reached the client.
+ * docs/04_ApplicationFlow.md §3.7. Read-only view of a past report.
+ *
+ * Audit fix (2026-12-05): sent_to_client never meant a real SMS/email send
+ * (no provider exists) — it records that the artisan confirmed sharing this
+ * report with the client themselves. Labeled accordingly ("Partagé avec le
+ * client," not "Envoyé"), and client_sms_sent_at is no longer shown as if it
+ * were a real send timestamp (ConfirmSendReportModal.tsx no longer writes
+ * to it at all, so it's always null going forward).
  */
 export function ReportViewModal({ report, onClose }: ReportViewModalProps) {
   return (
@@ -38,14 +44,11 @@ export function ReportViewModal({ report, onClose }: ReportViewModalProps) {
       {report.sent_to_client ? (
         <div className="rounded-sm bg-recessed p-3">
           <p className="mb-1 text-[11px] font-bold tracking-[0.05em] text-text-mid uppercase">
-            Envoyé au client
-            {report.client_sms_sent_at
-              ? ` · ${new Date(report.client_sms_sent_at).toLocaleString('fr-FR')}`
-              : ''}
+            Partagé avec le client
           </p>
         </div>
       ) : (
-        <p className="text-[12px] text-text-low">Ce rapport n'a pas été envoyé au client.</p>
+        <p className="text-[12px] text-text-low">Ce rapport n'a pas été partagé avec le client.</p>
       )}
 
       <Button variant="ghost" onClick={onClose}>

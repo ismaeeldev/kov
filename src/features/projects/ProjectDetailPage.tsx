@@ -671,7 +671,7 @@ export default function ProjectDetailPage() {
                     <span>{new Date(u.created_at).toLocaleString('fr-FR')}</span>
                     {u.progress_pct !== null ? <span>· {u.progress_pct}%</span> : null}
                     {u.sent_to_client ? (
-                      <span className="font-bold text-brand-500">· Envoyé au client</span>
+                      <span className="font-bold text-brand-500">· Partagé avec le client</span>
                     ) : null}
                   </div>
                 </button>

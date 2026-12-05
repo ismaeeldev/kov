@@ -25,7 +25,6 @@ interface UnpaidInvoiceRow {
   due_date: string
   dunning_level: number
   client: { name: string } | null
-  quote: { reference: string } | null
 }
 
 /**
@@ -56,7 +55,12 @@ export default function UnpaidPage() {
         client
           .from('invoices')
           .select(
-            'id, client_id, amount_ttc, due_date, dunning_level, status, client:clients(name), quote:quotes(reference)',
+            // Audit fix (2026-12-05): `reference` here is the invoice's OWN
+            // reference (FAC-YYYY-NNNN, migration 0019) — a dunning letter
+            // must cite the invoice being chased, not its source quote
+            // (the prior query joined quotes.reference and used that
+            // instead, so every dunning letter cited the wrong document).
+            'id, reference, client_id, amount_ttc, due_date, dunning_level, status, client:clients(name)',
           )
           .eq('owner_id', user.id)
           .in('status', ['sent', 'overdue'])
@@ -92,7 +96,6 @@ export default function UnpaidPage() {
         overdue.map((r) => ({
           ...r,
           dunning_level: calculateDunningLevel(r.due_date, today),
-          reference: r.quote?.reference ?? '',
         })),
       )
     } catch (err) {

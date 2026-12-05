@@ -97,7 +97,13 @@ export function FinancingModal({ clients, onClose, onSaved }: FinancingModalProp
             rate_pct: Number(ratePct),
             monthly_payment: monthlyPayment,
             indicative_only: true,
-            sent_to_client: true,
+            // Audit fix (2026-12-05): was hardcoded true with no actual send
+            // anywhere in this function — no email/SMS provider exists in
+            // this codebase (same fact established for invoices/dunning/
+            // agent). The schema's own default (false) is the honest state:
+            // this simulation is saved and shown to the client in person/on
+            // a call, never automatically sent anywhere.
+            sent_to_client: false,
           })
           .select('id')
           .single(),
@@ -233,9 +239,16 @@ export function FinancingModal({ clients, onClose, onSaved }: FinancingModalProp
 
       {confirming ? (
         <SendGuardBanner
+          // Audit fix (2026-12-05): was "Rien n'est envoyé avant validation"
+          // (SendGuardBanner's default), implying a real send follows
+          // confirmation — no email/SMS provider exists, so nothing is ever
+          // actually sent. This simulation is saved for the artisan to show
+          // the client directly (in person, on a call, screen-shared), not
+          // transmitted automatically.
+          message="Enregistre cette simulation pour la montrer au client"
           onCancel={() => setConfirming(false)}
           onConfirm={handleSend}
-          confirmLabel={status === 'saving' ? 'Envoi...' : 'Envoyer au client'}
+          confirmLabel={status === 'saving' ? 'Enregistrement...' : 'Enregistrer la simulation'}
           confirmDisabled={status === 'saving' || !isOnline}
         />
       ) : (
@@ -249,7 +262,7 @@ export function FinancingModal({ clients, onClose, onSaved }: FinancingModalProp
             disabled={!clientId}
             onClick={() => setConfirming(true)}
           >
-            Envoyer au client
+            Enregistrer la simulation
           </Button>
         </div>
       )}

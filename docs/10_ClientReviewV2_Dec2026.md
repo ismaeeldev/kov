@@ -343,6 +343,46 @@ The client's report says "Toujours aucun raccourci sur l'accueil ni dans le Prof
 
 ---
 
+## Steps 23-26 — Deep audit (2026-12-05): 4 more real bugs, none Phase 2
+
+A dedicated audit pass, deliberately scoped to find genuinely new Phase 1 bugs (not yet-unbuilt features) beyond everything already fixed above. Covered planning, unpaid/dunning, financing, chantier reports, messages, satisfaction, accounting export, price library, team, and data migration. Found 4 real bugs; explicitly confirmed none of them are Phase 2 scope.
+
+### Step 23 — Regression: "Chantiers actifs" tile linked to a page that shows nothing in solo mode
+
+**Confirmed, self-introduced in Step 18 above.** `PlanningPage.tsx` renders a pure `EmptyState` for any account with `team_mode='solo'` — correct for the full team-calendar view, which genuinely isn't useful solo, but it discarded the one thing that IS useful regardless of mode: the chantier list itself (the page's own `projects` query already loads it, just never renders it in the solo branch). Step 18's Home-page fix linked "Chantiers actifs" to `/planning` believing it was "the existing screen that already lists every chantier" — true only in team mode. The real test account used throughout this engagement is solo-mode with 4 real active chantiers, all invisible via that link.
+
+**Fix:** `PlanningPage.tsx`'s solo branch now fetches and renders an actual, unscoped (not week/date-filtered) list of every non-closed chantier, each a real link to `/projects/:id` — same "active" definition Step 18's Home-page count already uses, so the two stay consistent.
+
+**Live-verified:** clicking "Chantiers actifs" (showing 4) now lands on a real list of exactly 4 chantiers; clicking one navigates to its real detail page.
+
+### Step 24 — Dunning letters cite the wrong document number
+
+**Confirmed:** `UnpaidPage.tsx` built its dunning-target `reference` from the invoice's joined `quote.reference` (e.g. `DEV-2026-0007`) instead of the invoice's own `reference` column — which didn't exist when this code was first written, but has existed since migration 0019 (Step 16) and was never wired in here. Every dunning letter therefore cited the quote number, not the invoice being chased.
+
+**Fix:** query and use `invoices.reference` directly; the unused `quotes.reference` join was removed.
+
+**Live-verified:** opened a real overdue invoice's dunning modal — subject and body now read "facture FAC-2026-0001," the invoice's real reference, not its source quote's `DEV-2026-xxxx`.
+
+### Step 25 — Financing simulation always marked "sent to client," nothing is sent
+
+**Confirmed:** `FinancingModal.tsx` inserted every simulation with `sent_to_client: true` unconditionally — no email/SMS call exists anywhere in the function (same established fact as invoices/dunning/agent execution). The button said "Envoyer au client" and `FinancingPage.tsx` showed a permanent "Envoyée au client" badge on every simulation ever created, none of which were ever genuinely sent.
+
+**Fix:** `sent_to_client` now stays at the schema's own default (`false`); button/confirmation copy changed from "Envoyer au client" to "Enregistrer la simulation" / "Enregistre cette simulation pour la montrer au client" — matching what actually happens (a figure the artisan shows or discusses with the client directly).
+
+**Live-verified:** created a real simulation; no "Envoyée au client" badge appears; direct DB check confirms `sent_to_client: false`.
+
+### Step 26 — Chantier report "SMS" always marked sent, no SMS exists
+
+**Confirmed, the clearest instance of this pattern:** `ConfirmSendReportModal.tsx`'s own file header said it "sends a real SMS" and set `sent_to_client: true` + a real `client_sms_sent_at` timestamp unconditionally — no SMS provider call exists anywhere reachable from this file. The UI said "SMS qui sera envoyé" with an "Envoyer" button.
+
+**Fix:** `sent_to_client: true` is still written on confirm — it genuinely and honestly records that the artisan confirmed sharing the report with the client (by reading it aloud, texting it manually, etc.), a real, meaningful distinction from an unconfirmed draft report. But `client_sms_sent_at` is no longer touched (stays null — no real SMS timestamp exists), and every label across `ConfirmSendReportModal.tsx`, `ReportViewModal.tsx`, and `ProjectDetailPage.tsx` changed from "Envoyé(e) au client" to "Partagé avec le client" / "Message à transmettre au client," with the confirmation banner now stating plainly: "Aucun SMS n'est envoyé automatiquement — copie ou lis ce message au client toi-même."
+
+**Live-verified, 2 cases:** created a report without confirming send — stayed unlabeled, DB shows `sent_to_client: false`. Created a second report and confirmed it — now shows "· Partagé avec le client," DB shows `sent_to_client: true, client_sms_sent_at: null` (honest: confirmed, but no fabricated send timestamp).
+
+**Explicitly confirmed not Phase 2:** all 4 are defects in already-existing, already-shipped functionality (a wrong document reference, a false success flag, a page accidentally hiding real data for a real subset of accounts) — none required building new infrastructure like an email/SMS provider.
+
+---
+
 ## Deferred / needs a decision, not a code fix
 
 These came up in the client's documents but are either out of scope for a bug-fix pass, or need the client's decision before any code is written:
