@@ -212,6 +212,43 @@ export function useQuoteEditor(quoteId: string | undefined) {
     [user],
   )
 
+  // Client counter-test (2026-12-04): "choisir un client dans « Nouveau
+  // devis » crée tout de suite un devis vide numéroté (DEV-2026-0003 à
+  // 0,00 €)." createDraft's own doc comment explains why creation can't be
+  // deferred past Step 1 (client_id is NOT NULL and lines need a real
+  // quote_id to attach to as they're added) — the real, safely-scoped fix is
+  // cleaning up the abandonment case, not changing when creation happens.
+  // Called only from QuoteStepClient's own "Retour" action (the one
+  // deliberate, in-app "I'm leaving this quote" signal that already exists)
+  // — deletes the still-empty draft rather than leaving a numbered, 0,00 €
+  // ghost quote behind. Guarded on BOTH draft status and zero lines so it
+  // can never delete a quote that already has real content, even if called
+  // from a stale reference.
+  const deleteDraftIfEmpty = useCallback(
+    async (quoteId: string) => {
+      try {
+        const { count } = await apiRead((client) =>
+          client
+            .from('quote_lines')
+            .select('id', { count: 'exact', head: true })
+            .eq('quote_id', quoteId),
+        )
+        if (count && count > 0) return
+        // Still scoped to status='draft' even though the caller only ever
+        // reaches this from a brand-new, never-issued quote — a cheap extra
+        // guard against ever deleting a real, already-issued document.
+        await apiWrite((client) =>
+          client.from('quotes').delete().eq('id', quoteId).eq('status', 'draft'),
+        )
+      } catch {
+        // Best-effort cleanup — a failure here leaves one harmless empty
+        // draft behind, not a user-facing error worth surfacing on the way
+        // out of a screen the artisan is actively abandoning.
+      }
+    },
+    [],
+  )
+
   const updateQuote = useCallback(
     async (
       patch: Partial<Pick<QuoteRow, 'client_id' | 'vat_rate' | 'vat_mention_code' | 'status'>>,
@@ -393,6 +430,7 @@ export function useQuoteEditor(quoteId: string | undefined) {
     loadError,
     reload: load,
     createDraft,
+    deleteDraftIfEmpty,
     updateQuote,
     persistTotals,
     addLine,

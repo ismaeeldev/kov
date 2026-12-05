@@ -48,6 +48,16 @@ export default function HomePage() {
   const [reportDueProjects, setReportDueProjects] = React.useState<
     { id: string; name: string; client_id: string; client: { name: string } | null }[] | null
   >(null)
+  // Client counter-test (2026-12-04): "Accueil: « Chantiers actifs : 0 »
+  // alors qu'un chantier existe." reportDueProjects is deliberately scoped
+  // to status='in_progress' only (see its own fetch below) — right for the
+  // evening report card, but a freshly-created chantier starts at
+  // 'planned' (migration 0005's default), so a brand-new chantier always
+  // showed 0 here even though it genuinely exists. Tracked separately so
+  // the stat tile counts every real active chantier (planned + in_progress
+  // + awaiting_payment — anything not yet closed), not just the narrower
+  // evening-report subset.
+  const [activeProjectCount, setActiveProjectCount] = React.useState<number | null>(null)
   const [reportModalProjectId, setReportModalProjectId] = React.useState<string | null>(null)
   // Bug fix (module 3 deep audit, 2026-10-07): ReportModal's onSaved result
   // carries `notifyClient` — true only when the artisan explicitly checked
@@ -91,30 +101,45 @@ export default function HomePage() {
     setLoadError(null)
 
     try {
-      const [{ data: invoices, error: invoicesError }, { count: issuedQuotes }, { data: projects }] =
-        await Promise.all([
-          apiRead((client) =>
-            client
-              .from('invoices')
-              .select('id, amount_ttc, due_date')
-              .eq('owner_id', user.id)
-              .in('status', ['sent', 'overdue']),
-          ),
-          apiRead((client) =>
-            client
-              .from('quotes')
-              .select('id', { count: 'exact', head: true })
-              .eq('owner_id', user.id)
-              .eq('status', 'issued'),
-          ),
-          apiRead((client) =>
-            client
-              .from('projects')
-              .select('id, name, client_id, client:clients(name)')
-              .eq('owner_id', user.id)
-              .eq('status', 'in_progress'),
-          ),
-        ])
+      const [
+        { data: invoices, error: invoicesError },
+        { count: issuedQuotes },
+        { data: projects },
+        { count: activeProjects },
+      ] = await Promise.all([
+        apiRead((client) =>
+          client
+            .from('invoices')
+            .select('id, amount_ttc, due_date')
+            .eq('owner_id', user.id)
+            .in('status', ['sent', 'overdue']),
+        ),
+        apiRead((client) =>
+          client
+            .from('quotes')
+            .select('id', { count: 'exact', head: true })
+            .eq('owner_id', user.id)
+            .eq('status', 'issued'),
+        ),
+        apiRead((client) =>
+          client
+            .from('projects')
+            .select('id, name, client_id, client:clients(name)')
+            .eq('owner_id', user.id)
+            .eq('status', 'in_progress'),
+        ),
+        // "Chantiers actifs" (counter-test, 2026-12-04): every chantier not
+        // yet closed, not just the narrower in_progress-only set above (which
+        // exists purely for the evening report card and correctly excludes a
+        // freshly-created, still-'planned' chantier).
+        apiRead((client) =>
+          client
+            .from('projects')
+            .select('id', { count: 'exact', head: true })
+            .eq('owner_id', user.id)
+            .neq('status', 'closed'),
+        ),
+      ])
 
       if (invoicesError) {
         setLoadError(invoicesError.message)
@@ -137,6 +162,7 @@ export default function HomePage() {
       // correctly for this identical query shape in OnboardingPage.tsx and
       // useQuoteEditor.ts.
       setIssuedQuoteCount(issuedQuotes ?? 0)
+      setActiveProjectCount(activeProjects ?? 0)
       setReportDueProjects(
         (projects as unknown as {
           id: string
@@ -326,14 +352,24 @@ export default function HomePage() {
 
       {/* Quick Summary Stat Strip */}
       <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-3">
-        <div className="rounded-sm border border-divider/30 bg-surface/80 p-3.5 backdrop-blur-md shadow-flat">
+        {/* Client counter-test (2026-12-04): was reportDueProjects.length
+        (in_progress only, always 0 for a freshly-created 'planned'
+        chantier) and had no link back to the chantier itself ("Aucun lien
+        pour retrouver ce chantier depuis l'accueil"). Now a real count of
+        every non-closed chantier, and a real navigable button to /planning
+        — the existing screen that already lists every chantier. */}
+        <button
+          type="button"
+          onClick={() => navigate('/planning')}
+          className="rounded-sm border border-divider/30 bg-surface/80 p-3.5 text-left backdrop-blur-md shadow-flat outline-none transition-colors hover:border-brand-500/40 hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-brand-500/45 focus-visible:ring-offset-2 focus-visible:ring-offset-page-bg"
+        >
           <span className="text-[11px] font-bold uppercase tracking-wider text-text-low">
             Chantiers actifs
           </span>
           <p className="mt-1 font-sans text-[20px] font-black tabular-nums text-text-hi">
-            {reportDueProjects.length}
+            {activeProjectCount ?? 0}
           </p>
-        </div>
+        </button>
         <div className="rounded-sm border border-divider/30 bg-surface/80 p-3.5 backdrop-blur-md shadow-flat">
           <span className="text-[11px] font-bold uppercase tracking-wider text-text-low">
             Devis en attente

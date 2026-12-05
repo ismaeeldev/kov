@@ -82,7 +82,12 @@ function AgentResponseBubble({ className, children, ...props }: React.ComponentP
       <div
         data-slot="agent-response-bubble"
         className={cn(
-          'max-w-[85%] rounded-2xl rounded-tl-xs border border-white/15 bg-white/15 px-4 py-3 text-[14.5px] leading-[1.55] text-white shadow-raised backdrop-blur-md',
+          // whitespace-pre-line: added for the global "relance mes devis en
+          // attente" list answer (counter-test, 2026-12-04), which joins
+          // multiple quote lines with real \n characters — a plain text node
+          // otherwise collapses them to a single line. Safe for every
+          // existing message too, since none of them contain a literal \n.
+          'max-w-[85%] whitespace-pre-line rounded-2xl rounded-tl-xs border border-white/15 bg-white/15 px-4 py-3 text-[14.5px] leading-[1.55] text-white shadow-raised backdrop-blur-md',
           className,
         )}
         {...props}

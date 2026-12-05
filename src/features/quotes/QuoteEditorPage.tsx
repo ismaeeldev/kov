@@ -185,7 +185,17 @@ export default function QuoteEditorPage() {
           <QuoteStepClient
             editor={editor}
             onNext={() => setStep(1)}
-            onBack={() => navigate('/quotes')}
+            onBack={() => {
+              // Client counter-test (2026-12-04): leaving via "Retour" right
+              // after picking a client (the draft now exists — see
+              // createDraft's doc comment) with no lines added yet should
+              // not leave a numbered, 0,00 € ghost quote behind. Fire-and-
+              // forget: navigation does not wait on this, matching the
+              // existing non-blocking posture of every other best-effort
+              // cleanup in this editor (reorderLines).
+              if (editor.quote) void editor.deleteDraftIfEmpty(editor.quote.id)
+              navigate('/quotes')
+            }}
             isOnline={isOnline}
             onCreated={(newId) => navigate(`/quotes/${newId}/edit`, { replace: true })}
           />

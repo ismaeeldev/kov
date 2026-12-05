@@ -480,6 +480,41 @@ Deno.serve(withCors(async (req: Request) => {
     modelOutput.detected_intent,
   )
 
+  // Counter-test (2026-12-04): "relance mes devis en attente" — no client
+  // named at all, a genuinely global query, not a per-client one.
+  // resolveRelevantQuote structurally can't answer this (it only resolves
+  // once a real clientId is already known, by design — see its own doc
+  // comment), and agent-plan-generate requires a matched_client_id for
+  // every plan it builds (journal entries, invoice lookups, the plan's own
+  // client_id FK all assume one client). Rather than forcing this into that
+  // single-client architecture, answer it directly here, read-only: list
+  // every issued (awaiting response) quote across all of this owner's
+  // clients, or say plainly there are none — matching the client's own
+  // suggested behavior exactly ("il devrait lister les devis en attente, ou
+  // dire qu'il n'y en a pas"). No plan is generated for this case — there is
+  // nothing to confirm or execute, only information to show.
+  let pendingQuotesSummary: Array<{
+    id: string
+    reference: string
+    client_name: string
+    total_ttc: number | null
+  }> | null = null
+  if (modelOutput.detected_intent === 'relance' && !matchedClient.id) {
+    const { data: pendingQuotes } = await admin
+      .from('quotes')
+      .select('id, reference, total_ttc, client:clients(name)')
+      .eq('owner_id', user.id)
+      .eq('status', 'issued')
+      .order('issued_at', { ascending: true })
+      .limit(20)
+    pendingQuotesSummary = (pendingQuotes ?? []).map((q) => ({
+      id: q.id,
+      reference: q.reference,
+      total_ttc: q.total_ttc,
+      client_name: (q.client as unknown as { name: string } | null)?.name ?? 'Client',
+    }))
+  }
+
   // Server-side confidence gate — re-derived deterministically, never trusts
   // any needs_disambiguation flag from the model (the model isn't even asked
   // to produce one; this schema has no such field by design).
@@ -505,6 +540,7 @@ Deno.serve(withCors(async (req: Request) => {
     matched_quote: matchedQuote,
     needs_disambiguation: needsDisambiguation,
     fallback_suggestions: needsDisambiguation ? fallbackSuggestions : [],
+    pending_quotes_summary: pendingQuotesSummary,
   }
 
   await logRun(admin, user.id, {
@@ -515,6 +551,7 @@ Deno.serve(withCors(async (req: Request) => {
       matched_client_confidence: matchedClient.match_confidence,
       matched_project_confidence: matchedProject.match_confidence,
       matched_quote_id: matchedQuote.id,
+      pending_quotes_count: pendingQuotesSummary?.length ?? null,
     },
     status: 'completed',
     durationMs: Date.now() - startedAt,

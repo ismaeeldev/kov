@@ -41,6 +41,13 @@ interface MatchedQuote {
   status: string | null
 }
 
+interface PendingQuoteSummaryRow {
+  id: string
+  reference: string
+  client_name: string
+  total_ttc: number | null
+}
+
 interface IntentExtractResult {
   detected_intent: string | null
   intent_confidence: number
@@ -50,6 +57,11 @@ interface IntentExtractResult {
   matched_quote: MatchedQuote
   needs_disambiguation: boolean
   fallback_suggestions: FallbackSuggestion[]
+  /** Set only for 'relance' with no client named — a genuinely global
+   * query agent-plan-generate's single-client architecture can't answer
+   * (counter-test, 2026-12-04). Non-null means "answer directly from this
+   * list, never call generatePlan" — see handleSend's check on it. */
+  pending_quotes_summary: PendingQuoteSummaryRow[] | null
 }
 
 interface PlanRow {
@@ -269,6 +281,34 @@ export default function AgentPage() {
 
     const result = data as IntentExtractResult
     setIntentResult(result)
+
+    // Counter-test (2026-12-04): "relance mes devis en attente," no client
+    // named — a global query, answered directly here, never as a plan (there
+    // is nothing to confirm/execute against any single client record). Takes
+    // priority over the disambiguation branch below, since a populated list
+    // here means the server already understood the request fully; there is
+    // nothing left to disambiguate.
+    if (result.pending_quotes_summary !== null) {
+      const list = result.pending_quotes_summary
+      setConversation((prev) => [
+        ...prev,
+        {
+          kind: 'agent',
+          text:
+            list.length === 0
+              ? "Aucun devis en attente pour l'instant — tout est accepté, refusé, ou pas encore émis."
+              : `${list.length} devis en attente de réponse :\n` +
+                list
+                  .map(
+                    (q) =>
+                      `• ${q.reference} — ${q.client_name}${q.total_ttc !== null ? ` (${q.total_ttc.toFixed(2)} €)` : ''}`,
+                  )
+                  .join('\n'),
+        },
+      ])
+      setStatus('idle')
+      return
+    }
 
     if (result.needs_disambiguation || !result.detected_intent) {
       setConversation((prev) => [

@@ -236,7 +236,12 @@ export default function ClientDetailPage() {
             .select('amount_ttc, status')
             .eq('client_id', id)
             .eq('owner_id', user.id)
-            .in('status', ['sent', 'paid', 'overdue']),
+            // Client counter-test (2026-12-04): "la facture non payée est
+            // déjà comptée" in "Chiffre d'affaires cumulé" — an unpaid
+            // (sent/overdue) invoice is still outstanding money, not revenue
+            // actually earned yet. Only a genuinely paid invoice counts as
+            // real cumulative revenue.
+            .eq('status', 'paid'),
         ),
         apiRead((client) =>
           client

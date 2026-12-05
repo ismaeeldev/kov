@@ -502,14 +502,28 @@ export default function ProjectDetailPage() {
           animateReveal={isFirstReveal}
           extended={{
             plannedMarginPct: project.planned_margin_pct,
-            remainingAmountLabel: `Il te reste ${profitability.remainingAmount.toFixed(2)} € une fois tout payé.`,
+            // Client counter-test (2026-12-04): "Facturé au client 1 413,00 €
+            // (c'est le TTC, pas le HT) et « Il te reste 1 413,00 € une fois
+            // tout payé » à côté d'une marge de 53%. Les deux chiffres ne sont
+            // pas cohérents." The underlying math was always correct
+            // (remainingAmount = billedTtc - totalCosts, a genuine profit
+            // figure, already matching the margin % shown right above it) —
+            // the wording was the actual defect: "il te reste... une fois
+            // tout payé" reads as "the client still owes you this," not "this
+            // is your remaining profit after your own real costs," which is
+            // what the number actually is. Reworded to say exactly that.
+            remainingAmountLabel: `Marge réelle : ${profitability.remainingAmount.toFixed(2)} € une fois tes coûts réels payés.`,
           }}
         />
       </motion.div>
 
       <div className="mt-3 flex flex-col gap-1.5 rounded-card border border-divider/60 bg-surface p-4 text-[13px] shadow-raised">
         <div className="flex justify-between">
-          <span className="text-text-mid">Facturé au client</span>
+          {/* Client counter-test (2026-12-04) flagged this figure as
+          unlabeled — it's genuinely TTC (the real amount billed/owed
+          including VAT, the correct figure for "what you billed the
+          client"), just never said so explicitly. */}
+          <span className="text-text-mid">Facturé au client (TTC)</span>
           <span className="font-mono tabular-nums font-bold text-text-hi">
             {profitability.billedTtc.toFixed(2)} €
           </span>

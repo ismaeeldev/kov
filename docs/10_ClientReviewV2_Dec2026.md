@@ -288,6 +288,61 @@ One caught-and-fixed bug during this verification: an early version of `invoice-
 
 ---
 
+## Steps 18-20 — Client's 2026-12-04 counter-test: remaining confirmed-real items
+
+Working through the rest of the counter-test's open items. One was already fixed before the report was even written and is stale, not a bug — covered first, below, since it changes what's actually left.
+
+### Already fixed, report is stale: Profil nav shortcuts
+
+The client's report says "Toujours aucun raccourci sur l'accueil ni dans le Profil" for Facturation/Commandes/Impayés/Messages. `git log` shows these were added to `ProfilePage.tsx`'s `MENU_ITEMS` in commit `75691c7`, **2026-12-02** — two days before the 2026-12-04 counter-test. Live-verified directly on `kov-app-delta.vercel.app` with the client's own account (`said.chiki0602@gmail.com` equivalent test account): all four items render correctly in Profil right now. No code change needed — this line in the report is stale (likely a cached build in their test session), not a live defect.
+
+### Step 18 — "Chantiers actifs: 0" and no link back to the chantier
+
+**Confirmed:** `HomePage.tsx`'s "Chantiers actifs" stat tile reused `reportDueProjects` — a list deliberately scoped to `status='in_progress'` for the evening report-dictation card — as a general active-chantier count. A freshly-created chantier starts at `status='planned'` (migration 0005's default), so it was invisible to this count until it later transitioned to `in_progress`, even though it genuinely existed. The tile was also plain text, not a link — "Aucun lien pour retrouver ce chantier depuis l'accueil."
+
+**Fix:** added a separate, correctly-scoped count (`status != 'closed'` — every chantier not yet finished) fetched alongside the existing data, and made the tile a real button navigating to `/planning` (the existing screen that already lists every chantier by date).
+
+**Live-verified:** tile showed "4," a direct DB count of this account's non-closed projects also returned exactly 4 (all `status='planned'`, the exact case that was previously miscounted as 0). Clicking the tile navigated to `/planning`.
+
+### Step 19 — Chantier profitability: TTC/HT ambiguity and confusing wording
+
+**Confirmed:** the underlying math (`calculateProjectProfitability`) was always correct — "Facturé au client" genuinely is the TTC figure (the right number for "what was billed"), and "il te reste X € une fois tout payé" was genuinely `billedTtc - totalCosts`, a real profit figure matching the margin % shown right above it. But neither label said so: "Facturé au client" showed a bare number with no VAT-scope tag, and "il te reste... une fois tout payé" reads as "the client still owes you this" to a reader, not "this is your remaining profit after your own costs" — exactly the client's own confusion ("Les deux chiffres ne sont pas cohérents"), even though they always were.
+
+**Fix:** pure wording, zero calculation change — "Facturé au client" → "Facturé au client (TTC)"; "Il te reste X € une fois tout payé" → "Marge réelle : X € une fois tes coûts réels payés."
+
+**Live-verified:** both new labels render correctly on a real chantier.
+
+### Step 20 — Unpaid invoice counted in client's "chiffre d'affaires cumulé"
+
+**Confirmed:** `ClientDetailPage.tsx`'s CA sum included invoices in `status` `sent`/`paid`/`overdue` — an unpaid (sent or overdue) invoice is still outstanding money, not revenue actually earned, so counting it inflated the figure.
+
+**Fix:** scoped to `status = 'paid'` only.
+
+**Live-verified:** a real account's CA tile showed `252.00 €`; direct DB check of that client's invoices shows exactly two `paid` invoices (21.60 € + 230.40 € = 252.00 €) and correctly excludes a third, `overdue`, 120.00 € invoice that the pre-fix query would have added in.
+
+### Step 21 — Draft quote created too early, left as a numbered 0,00 € ghost
+
+**Confirmed:** `useQuoteEditor.ts`'s `createDraft` genuinely must create a real `quotes` row the instant a client is picked (its own doc comment explains why: `client_id` is `NOT NULL`, and `quote_lines` need a real `quote_id` to attach to as they're added incrementally) — this is a deliberate architectural constraint, not something to redesign in a bug-fix pass. The real, safely-scoped problem is the abandonment case: picking a client then leaving before adding any line left a numbered, 0,00 € quote behind forever.
+
+**Fix:** added `deleteDraftIfEmpty`, wired into the one deliberate, in-app "I'm leaving this quote" signal that already exists — `QuoteStepClient`'s "Retour" action at Step 0. Checks the quote is still `status='draft'` with zero `quote_lines` before deleting; never touches a quote that has any real content, regardless of how many times "Retour" is pressed.
+
+**Live-verified, 2 cases:** picked a client, added nothing, pressed "Retour" twice to leave the editor — direct DB check confirms the draft quote row is genuinely gone. Non-regression case: picked a client, added a real line, pressed "Retour" repeatedly — the quote (now resuming at Step 2 per the existing resume-to-furthest-step logic, so it never even reaches the deletion path) is confirmed still present in the DB with its line intact.
+
+### Step 22 — Agent: "relance mes devis en attente" (no client named)
+
+**Confirmed:** every other agent capability requires a resolved client (used for journal entries, invoice lookups, and `agent_action_plans.client_id`) — `resolveRelevantQuote()` in `agent-intent-extract/index.ts` only resolves once a real `clientId` is already known, by its own design. "Relance mes devis en attente" names no client at all — a genuinely global query this single-client architecture structurally can't answer — so it always fell through to `generatePlan`'s hard `if (!result.matched_client.id)` guard and surfaced "Je n'ai pas pu identifier le client," regardless of how the request was phrased.
+
+**Fix, deliberately read-only, no plan:** when `relance` is detected with no client matched, `agent-intent-extract` now queries every `issued` quote across all of this owner's clients directly and returns it as `pending_quotes_summary`. `AgentPage.tsx` answers from this list immediately — no plan, no OUI/confirm step, since there is nothing being proposed against any one client's record, only information to show. Matches the client's own suggested behavior exactly ("il devrait lister les devis en attente, ou dire qu'il n'y en a pas"). `AgentSurface.tsx`'s response bubble gained `whitespace-pre-line` so the multi-line list actually renders as a list rather than collapsing to one line — safe for every existing message too, since none of them contain a literal newline.
+
+**Live-verified:** "relance mes devis en attente" on a real account returned a real, correctly-formatted list of 20 pending quotes with their references, client names, and amounts — not the old "Je n'ai pas pu identifier le client" error.
+
+**Deliberately NOT touched in this pass** (confirmed real, correctly scoped as larger work, same posture as Step 6):
+- Agent's 14-action menu from the V1 mockup (still shows 3 suggestions) — genuinely new Phase 2 feature scope, not a bug, per this doc's own earlier note.
+- Quote send by email/SMS — no email/SMS provider exists anywhere in this codebase (confirmed multiple times this engagement); building one is new infrastructure, not a fix.
+- Mic/voice input on the quote description field — a new UI capability, not a bug.
+
+---
+
 ## Deferred / needs a decision, not a code fix
 
 These came up in the client's documents but are either out of scope for a bug-fix pass, or need the client's decision before any code is written:
